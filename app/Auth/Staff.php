@@ -6,7 +6,7 @@ use App\Database\UserScope;
 
 /**
  * The signed-in staff member of one request, with a database scope bound to
- * that user (row-level security applies). Set by the RequireStaff middleware
+ * that user (the staff views apply). Set by the RequireStaff middleware
  * and read with $request->attributes->get('staff').
  */
 final class Staff

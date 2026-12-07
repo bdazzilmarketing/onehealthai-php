@@ -81,7 +81,7 @@ final class AiQuotaAdmin
     /** @param  array<string, bool|int>  $data enabled plus every name in LIMITS, already validated */
     public function update(UserScope $db, string $userId, ?string $email, array $data): array
     {
-        // Written in the caller's own context: row-level security enforces Admin/Super Admin again.
+        // Written in the caller's own context: the staff_write_ view enforces Admin/Super Admin again.
         try {
             $names = array_keys($data);
             $updated = $db->run(fn (Tx $tx) => $tx->execute(

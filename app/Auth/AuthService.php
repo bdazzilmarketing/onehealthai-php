@@ -16,7 +16,7 @@ use App\Database\Tx;
  * - Sign-up and self-service password reset do not exist: accounts are created
  *   by a Super Admin, and activation/reset links are issued server-side.
  * - Authorization is separate: roles stay in user_roles and are checked
- *   by the SQL functions and row-level security policies.
+ *   by the stored procedures and the staff views (the former row-level security policies).
  */
 final class AuthService
 {

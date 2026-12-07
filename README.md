@@ -1,14 +1,17 @@
 # One Health AI Lab Calculator (Laravel)
 
 Laravel port of `bdazzilmarketing/onehealthai` (branch `migration/portable`).
-The goal is the same application: same screens, same PostgreSQL schema and
-row-level security, same behaviour.
+The goal is the same application: same screens, same data rules, same
+behaviour. The database is MariaDB 10.11 (MySQL 8.0 also works); the
+PostgreSQL row-level security of the original is enforced with database
+roles, views and stored procedures instead
+([docs/security/mysql-access-control.md](docs/security/mysql-access-control.md)).
 
 ## Status
 
 | Part | State |
 | --- | --- |
-| PostgreSQL schema, roles, grants, 38 RLS policies, SQL functions | Done: the original SQL files, byte for byte (`database/sql/migrations`) |
+| MariaDB/MySQL schema, roles, grants, staff views for the 44 RLS policies, stored procedures (`database/mysql/migrations`) | Done; the original PostgreSQL files are kept for reference in `database/postgres-original` |
 | Migration runner (`php artisan onehealth:migrate`) | Done |
 | Per-transaction user/service context (`App\Database\Db`) | Done |
 | Staff login, two-step sign-in, sessions, role guards (`App\Auth`, `/api/auth/*`) | Done |
@@ -25,25 +28,37 @@ Deployment: [docs/deploy-cloudways.md](docs/deploy-cloudways.md).
 
 ## Database
 
-The application connects as a `NOINHERIT` login with no privileges of its own
-and reaches data only through `App\Database\Db`:
+The application connects as a runtime login that holds three roles but has
+none active by default, so on its own it can do nothing. It reaches data only
+through `App\Database\Db`, one transaction at a time:
 
-- `withUserContext($userId, $fn)`: `SET LOCAL ROLE onehealth_authenticated` and
-  `app.user_id`, so row-level security and `auth.uid()` see that user.
-- `withServiceContext($fn)`: `SET LOCAL ROLE onehealth_service` for trusted
-  server work.
+- `withUserContext($userId, $fn)`: `SET ROLE <prefix>_authenticated` and
+  `app_set_user($userId)`. Signed-in staff read and write only through the
+  `staff_read_<table>` and `staff_write_<table>` views, which admit the rows
+  the original row-level security policies admitted.
+- `withServiceContext($fn)`: `SET ROLE <prefix>_service` for trusted server work.
+- `withAuthContext($fn)`: `SET ROLE <prefix>_auth` for the sign-in tables.
 
-Do not use Eloquent or the `DB` facade for application data: a query outside
-these helpers is refused by PostgreSQL.
+Every helper ends with `SET ROLE NONE`. Do not use Eloquent or the `DB` facade
+for application data: a query outside these helpers is refused by the
+database. Database functions are called with `$tx->call('procedure', [...])`.
 
 ```sh
-# 1. Schema (migration login)
-MIGRATION_DATABASE_URL=postgres://... php artisan onehealth:migrate
-# 2. Runtime login, once per environment
-psql "$MIGRATION_DATABASE_URL" -v login=onehealth_app -v password="$APP_DB_PASSWORD" -f database/sql/scripts/create-app-login.sql
+# 1. Roles and runtime login, once per environment, as the database administrator
+php artisan onehealth:db-provision --owner=<migration login> --database=<db>   # prints the SQL
+# 2. Schema (migration login)
+MIGRATION_DATABASE_URL=mysql://<migration login>:...@127.0.0.1:3306/<db> php artisan onehealth:migrate
 ```
 
-Never edit an applied file in `database/sql/migrations`; add a new one.
+Never edit an applied file in `database/mysql/migrations`; add a new one.
+Schema changes are not transactional in MariaDB: back up before migrating.
+
+SQL conventions for MariaDB and MySQL 8 alike (see `App\Database\Tx`):
+no `RETURNING` (generate the id with `Crypto::uuid()` and read the row back),
+`ON DUPLICATE KEY UPDATE` instead of `ON CONFLICT`, `in (?)` with a PHP list
+instead of `= any(?)`, backticks around the column `key`, `now(6)` for
+timestamps, and `?::jsonb` on JSON parameters so they are stored as
+PostgreSQL's `jsonb` stored them.
 
 ## Staff authentication
 
@@ -78,7 +93,7 @@ the same JSON. An error the original threw to the browser is answered as
 
 ## Admin panel
 
-`App\Http\Controllers\AdminController` serves the original admin server functions, one endpoint each, at `/api/fn/<name>` (GET for reads without input, POST with the input as the JSON body). Every endpoint sits behind the `staff` guard, checks the caller's role first (`App\Auth\Roles`), and then reads or writes in the caller's own database context, so row-level security decides again. Answers are the same JSON as before: numeric columns as numbers, timestamps as `2026-01-31T09:30:00.123+00:00`, JSON columns as objects (`Tx::rows`).
+`App\Http\Controllers\AdminController` serves the original admin server functions, one endpoint each, at `/api/fn/<name>` (GET for reads without input, POST with the input as the JSON body). Every endpoint sits behind the `staff` guard, checks the caller's role first (`App\Auth\Roles`), and then reads or writes in the caller's own database context, through the staff views, so the database decides again. Answers are the same JSON as before: numeric columns as numbers, timestamps as `2026-01-31T09:30:00.123+00:00`, JSON columns as objects (`Tx::rows`).
 
 **Excel import.** `App\Import\XlsxReader` reads `.xlsx` files (sheets, shared strings, used range, cell values) with the same rules as the spreadsheet library of the original app, and `App\Import\WorkbookParser` is the port of its parser and validation engine. `tests/Fixtures/workbook-parser-parity.json` holds the output of the original parser for the workbooks in `tests/Fixtures/workbooks`; the PHP parser must produce the same bytes. Old-format `.xls` files are not accepted (decided 2026-11-19): they are stored as a failed version with the message "The workbook could not be read".
 
@@ -185,5 +200,10 @@ The `/api/fn/*` endpoints refuse cross-site calls the way the original server fu
 php vendor/bin/phpunit
 ```
 
-The database tests start a throwaway PostgreSQL cluster (`initdb` from
-`/usr/lib/postgresql/16/bin`, or set `ONEHEALTH_PG_BIN`).
+The database tests need a MariaDB 10.11+ or MySQL 8.0+ server and an
+administrator login: `ONEHEALTH_TEST_DB_URL`, default
+`mysql://root:root@127.0.0.1:3309`, for example
+`docker run -d -p 127.0.0.1:3309:3306 -e MARIADB_ROOT_PASSWORD=root mariadb:10.11`.
+Each test class creates its own database, roles and logins and removes them
+afterwards. `tests/Database/SecurityPolicyTest.php` has one test per original
+row-level security policy.
