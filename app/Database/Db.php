@@ -7,28 +7,36 @@ use PDO;
 use Throwable;
 
 /**
- * Database access for the application (port of src/lib/db.server.ts). Every
- * query runs inside a transaction that first fixes who is asking:
+ * Database access for the application (port of src/lib/db.server.ts, now on
+ * MariaDB/MySQL). Every query runs inside a transaction that first fixes who
+ * is asking:
  *
- *   withUserContext($userId, $fn)  SET LOCAL ROLE onehealth_authenticated and
- *                                  app.user_id = $userId, so row-level security
- *                                  and auth.uid() see that user.
- *   withServiceContext($fn)        SET LOCAL ROLE onehealth_service (bypasses
- *                                  row-level security).
- *   withAuthContext($fn)           SET LOCAL ROLE onehealth_auth (authentication
- *                                  tables only).
+ *   withUserContext($userId, $fn)  SET ROLE <prefix>_authenticated and records
+ *                                  the user in app_context for this
+ *                                  transaction. That role can use only the
+ *                                  staff_read_* / staff_write_* views and a few
+ *                                  procedures, and the views show and accept
+ *                                  only the rows the original row-level
+ *                                  security policies allowed that user.
+ *   withServiceContext($fn)        SET ROLE <prefix>_service (trusted server
+ *                                  work, full row access to the tables).
+ *   withAuthContext($fn)           SET ROLE <prefix>_auth (sign-in tables only).
  *
- * Both settings are transaction-local: they end with COMMIT or ROLLBACK. The
- * runtime login is NOINHERIT and has no privileges of its own, so a query that
- * somehow runs outside these helpers is refused rather than running with
- * someone's rights.
+ * The runtime login holds these roles but none is active by default (SET
+ * DEFAULT ROLE NONE), so a query that runs outside these helpers has no
+ * privileges and is refused; every helper ends with SET ROLE NONE. The user
+ * record is written inside the transaction and removed before it commits, so
+ * it never outlives the transaction (rolled back on error).
  */
 final class Db
 {
     private const UUID = '/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i';
 
+    /** @var \WeakMap<PDO, bool>|null */
+    private static ?\WeakMap $mariaDb = null;
+
     /** @param \Closure(): PDO $pdo */
-    public function __construct(private readonly \Closure $pdo) {}
+    public function __construct(private readonly \Closure $pdo, private readonly DbRoles $roles = new DbRoles) {}
 
     public static function isUuid(mixed $value): bool
     {
@@ -47,17 +55,18 @@ final class Db
             throw new InvalidArgumentException('withUserContext requires a user UUID');
         }
 
-        return $this->transaction(function (PDO $pdo) use ($userId, $fn) {
-            $pdo->exec('SET LOCAL ROLE onehealth_authenticated');
-            $set = $pdo->prepare("select set_config('app.user_id', ?, true)");
-            $set->execute([strtolower($userId)]);
+        return $this->transaction($this->roles->authenticated, function (PDO $pdo) use ($userId, $fn) {
+            $tx = new Tx($pdo);
+            $tx->call('app_set_user', [strtolower($userId)]);
+            $result = $fn($tx);
+            $tx->call('app_clear_user');
 
-            return $fn(new Tx($pdo));
+            return $result;
         });
     }
 
     /**
-     * Trusted server work (row-level security bypassed). Callers authorize first.
+     * Trusted server work (full row access). Callers authorize first.
      *
      * @template T
      *
@@ -66,19 +75,13 @@ final class Db
      */
     public function withServiceContext(callable $fn): mixed
     {
-        return $this->transaction(function (PDO $pdo) use ($fn) {
-            $pdo->exec('SET LOCAL ROLE onehealth_service');
-            // Explicitly no user, whatever a misconfigured server default might say.
-            $pdo->exec("select set_config('app.user_id', '', true)");
-
-            return $fn(new Tx($pdo));
-        });
+        return $this->transaction($this->roles->service, fn (PDO $pdo) => $fn(new Tx($pdo)));
     }
 
     /**
      * The authentication tables (sessions, credentials, link tokens, two-step
-     * secrets, rate limits) as role onehealth_auth, which can touch those
-     * tables and nothing else. Only App\Auth uses this.
+     * secrets, rate limits) as the auth role, which can touch those tables and
+     * nothing else. Only App\Auth uses this.
      *
      * @template T
      *
@@ -87,46 +90,94 @@ final class Db
      */
     public function withAuthContext(callable $fn): mixed
     {
-        return $this->transaction(function (PDO $pdo) use ($fn) {
-            $pdo->exec('SET LOCAL ROLE onehealth_auth');
-            $pdo->exec("select set_config('app.user_id', '', true)");
-
-            return $fn(new Tx($pdo));
-        });
+        return $this->transaction($this->roles->auth, fn (PDO $pdo) => $fn(new Tx($pdo)));
     }
 
-    /** The database's own message for a failed statement (what RAISE EXCEPTION said), without driver decoration. */
+    /** The database's own message for a failed statement (what SIGNAL said), without driver decoration. */
     public static function errorMessage(Throwable $error): string
     {
         $text = $error instanceof \PDOException && is_string($error->errorInfo[2] ?? null) ? $error->errorInfo[2] : $error->getMessage();
-        $text = preg_replace('/^(ERROR|FATAL|PANIC):\s+/', '', $text);
 
-        return preg_split('/\n(DETAIL|HINT|CONTEXT|LINE \d+|QUERY|PL\/pgSQL function)\b/', $text)[0];
+        return preg_replace('/^SQLSTATE\[[0-9A-Z]{5}\]: [^:]+: \d+ /', '', $text);
     }
 
-    /** The five-character SQLSTATE of a failed statement, or null. */
+    /**
+     * The five-character SQLSTATE of a failed statement, or null. MariaDB and
+     * MySQL report every integrity error as 23000 and access errors as 42000;
+     * these are mapped to the PostgreSQL codes the application checks
+     * (23505 unique, 23503 foreign key, 23502 not null, 23514 check, 42501
+     * insufficient privilege).
+     */
     public static function errorCode(Throwable $error): ?string
     {
-        return $error instanceof \PDOException && is_string($error->errorInfo[0] ?? null) ? $error->errorInfo[0] : null;
+        if (! $error instanceof \PDOException) {
+            return null;
+        }
+        $state = is_string($error->errorInfo[0] ?? null) ? $error->errorInfo[0] : null;
+
+        return match ((int) ($error->errorInfo[1] ?? 0)) {
+            1062, 1586 => '23505',
+            1451, 1452, 1216, 1217 => '23503',
+            1048, 1364 => '23502',
+            3819, 4025 => '23514',
+            1142, 1143, 1227, 1370, 1044 => '42501',
+            default => $state,
+        };
     }
 
-    private function transaction(callable $fn): mixed
+    /** True for MariaDB, false for MySQL. */
+    public static function isMariaDb(PDO $pdo): bool
+    {
+        self::$mariaDb ??= new \WeakMap;
+
+        return self::$mariaDb[$pdo] ??= str_contains((string) $pdo->query('select version()')->fetchColumn(), 'MariaDB');
+    }
+
+    /**
+     * A connection with the session settings every query relies on: UTC
+     * timestamps, READ COMMITTED (PostgreSQL's default), strict mode, and
+     * real prepared statements.
+     */
+    public static function connectPdo(string $host, int $port, string $database, string $user, string $password): PDO
+    {
+        $pdo = new PDO(
+            sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $host, $port, $database),
+            $user, $password,
+            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false, PDO::ATTR_STRINGIFY_FETCHES => false],
+        );
+        self::configureSession($pdo);
+
+        return $pdo;
+    }
+
+    public static function configureSession(PDO $pdo): void
+    {
+        $pdo->exec("SET time_zone = '+00:00', sql_mode = 'STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'");
+        $pdo->exec('SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED');
+    }
+
+    private function transaction(string $role, callable $fn): mixed
     {
         $pdo = ($this->pdo)();
         if ($pdo->inTransaction()) {
             throw new \LogicException('Database contexts cannot be nested');
         }
-        $pdo->beginTransaction();
+        $pdo->exec("SET ROLE `{$role}`");
         try {
-            $result = $fn($pdo);
-            $pdo->commit();
+            $pdo->beginTransaction();
+            try {
+                $result = $fn($pdo);
+                $pdo->commit();
 
-            return $result;
-        } catch (Throwable $error) {
-            if ($pdo->inTransaction()) {
-                $pdo->rollBack();
+                return $result;
+            } catch (Throwable $error) {
+                if ($pdo->inTransaction()) {
+                    $pdo->rollBack();
+                }
+                throw $error;
             }
-            throw $error;
+        } finally {
+            $pdo->exec('SET ROLE NONE');
         }
     }
 }

@@ -10,12 +10,12 @@ use App\Database\Tx;
  * Auth configuration and its request handler). Same endpoints, same cookies,
  * same tables and stored formats as the original application.
  *
- * - Sessions live in auth.sessions; the browser holds only an HttpOnly cookie.
+ * - Sessions live in auth_sessions; the browser holds only an HttpOnly cookie.
  * - Every query runs as role onehealth_auth, which can touch the auth tables
  *   and nothing else.
  * - Sign-up and self-service password reset do not exist: accounts are created
  *   by a Super Admin, and activation/reset links are issued server-side.
- * - Authorization is separate: roles stay in public.user_roles and are checked
+ * - Authorization is separate: roles stay in user_roles and are checked
  *   by the SQL functions and row-level security policies.
  */
 final class AuthService
@@ -126,7 +126,7 @@ final class AuthService
         }
         $hash = $this->passwords->hash($password);
         $this->db->withAuthContext(fn (Tx $tx) => $tx->execute(
-            "insert into auth.accounts (user_id, provider_id, account_id, password) values (?, 'credential', ?, ?)",
+            "insert into auth_accounts (user_id, provider_id, account_id, password) values (?, 'credential', ?, ?)",
             [$userId, $userId, $hash],
         ));
     }
@@ -143,8 +143,8 @@ final class AuthService
         $this->assertNotTooLong($password);
 
         $row = $this->db->withAuthContext(fn (Tx $tx) => $tx->first(
-            "select u.*, a.password from auth.users u
-             left join auth.accounts a on a.user_id = u.id and a.provider_id = 'credential' and a.account_id = u.id::text
+            "select u.*, a.password from auth_users u
+             left join auth_accounts a on a.user_id = u.id and a.provider_id = 'credential' and a.account_id = u.id
              where u.email = ?",
             [strtolower($email)],
         ));
@@ -163,7 +163,7 @@ final class AuthService
         if ($this->passwords->needsRehash($row['password'])) {
             $hash = $this->passwords->hash($password);
             $this->db->withAuthContext(fn (Tx $tx) => $tx->execute(
-                "update auth.accounts set password = ?, updated_at = now() where user_id = ? and provider_id = 'credential' and password = ?",
+                "update auth_accounts set password = ?, updated_at = now(6) where user_id = ? and provider_id = 'credential' and password = ?",
                 [$hash, $row['id'], $row['password']],
             ));
         }
@@ -185,7 +185,7 @@ final class AuthService
         $methods = $this->db->withAuthContext(function (Tx $tx) use ($identifier, $user) {
             $this->createVerification($tx, $identifier, $user['id'], AuthConfig::TWO_FACTOR_COOKIE_SECONDS);
             $this->createVerification($tx, "2fa-attempts-{$identifier}", '0', AuthConfig::TWO_FACTOR_COOKIE_SECONDS);
-            $twoFactor = $tx->first('select verified from auth.two_factors where user_id = ?', [$user['id']]);
+            $twoFactor = $tx->first('select verified from auth_two_factors where user_id = ?', [$user['id']]);
 
             return $twoFactor !== null && $twoFactor['verified'] !== false ? ['totp'] : [];
         });
@@ -200,7 +200,7 @@ final class AuthService
     {
         $token = $this->cookie($request, 'session_token');
         if ($token !== null) {
-            $this->db->withAuthContext(fn (Tx $tx) => $tx->execute('delete from auth.sessions where token = ?', [$token]));
+            $this->db->withAuthContext(fn (Tx $tx) => $tx->execute('delete from auth_sessions where token = ?', [$token]));
         }
         $this->deleteSessionCookies($request);
 
@@ -238,20 +238,20 @@ final class AuthService
         $hash = $this->passwords->hash($newPassword);
 
         $this->db->withAuthContext(function (Tx $tx) use ($identifier, $userId, $hash) {
-            if ($tx->first('select id from auth.users where id = ?', [$userId]) === null) {
+            if ($tx->first('select id from auth_users where id = ?', [$userId]) === null) {
                 throw AuthException::code(400, 'USER_NOT_FOUND');
             }
             // Single use: whoever deletes the row wins.
             if ($this->consumeVerification($tx, $identifier) === null) {
                 throw AuthException::code(400, 'INVALID_TOKEN');
             }
-            $tx->execute('delete from auth.sessions where user_id = ?', [$userId]);
-            $updated = $tx->execute("update auth.accounts set password = ?, updated_at = now() where user_id = ? and provider_id = 'credential'", [$hash, $userId]);
+            $tx->execute('delete from auth_sessions where user_id = ?', [$userId]);
+            $updated = $tx->execute("update auth_accounts set password = ?, updated_at = now(6) where user_id = ? and provider_id = 'credential'", [$hash, $userId]);
             if ($updated === 0) {
-                $tx->execute("insert into auth.accounts (user_id, provider_id, account_id, password) values (?, 'credential', ?, ?)", [$userId, $userId, $hash]);
+                $tx->execute("insert into auth_accounts (user_id, provider_id, account_id, password) values (?, 'credential', ?, ?)", [$userId, $userId, $hash]);
             }
             // Choosing a password through an emailed link proves the address.
-            $tx->execute('update auth.users set email_verified = true, updated_at = now() where id = ?', [$userId]);
+            $tx->execute('update auth_users set email_verified = true, updated_at = now(6) where id = ?', [$userId]);
         });
 
         return ['status' => true];
@@ -268,7 +268,7 @@ final class AuthService
         $this->assertNotTooLong($currentPassword);
         $userId = $found['user']['id'];
 
-        $account = $this->db->withAuthContext(fn (Tx $tx) => $tx->first("select id, password from auth.accounts where user_id = ? and provider_id = 'credential'", [$userId]));
+        $account = $this->db->withAuthContext(fn (Tx $tx) => $tx->first("select id, password from auth_accounts where user_id = ? and provider_id = 'credential'", [$userId]));
         if ($account === null || $account['password'] === null) {
             throw AuthException::code(400, 'CREDENTIAL_ACCOUNT_NOT_FOUND');
         }
@@ -278,9 +278,9 @@ final class AuthService
         }
         $session = $this->db->withAuthContext(function (Tx $tx) use ($revoke, $userId, $account, $hash, $request) {
             if ($revoke) {
-                $tx->execute('delete from auth.sessions where user_id = ?', [$userId]);
+                $tx->execute('delete from auth_sessions where user_id = ?', [$userId]);
             }
-            $tx->execute('update auth.accounts set password = ?, updated_at = now() where id = ?', [$hash, $account['id']]);
+            $tx->execute('update auth_accounts set password = ?, updated_at = now(6) where id = ?', [$hash, $account['id']]);
 
             return $revoke ? $this->createSession($tx, $userId, $request->clientIp, $request->userAgent) : null;
         });
@@ -315,15 +315,15 @@ final class AuthService
         $encryptedCodes = Crypto::encrypt($this->config->secret, json_encode($codes));
 
         $this->db->withAuthContext(function (Tx $tx) use ($user, $encryptedSecret, $encryptedCodes) {
-            $existing = $tx->first('select id, verified from auth.two_factors where user_id = ?', [$user['id']]);
+            $existing = $tx->first('select id, verified from auth_two_factors where user_id = ?', [$user['id']]);
             if ($existing !== null && $existing['verified'] !== false) {
                 throw AuthException::code(400, 'TOTP_ALREADY_ENABLED');
             }
             // Not on until a code from the app is verified.
             if ($existing !== null) {
-                $tx->execute('update auth.two_factors set secret = ?, backup_codes = ?, verified = false where id = ?', [$encryptedSecret, $encryptedCodes, $existing['id']]);
+                $tx->execute('update auth_two_factors set secret = ?, backup_codes = ?, verified = false where id = ?', [$encryptedSecret, $encryptedCodes, $existing['id']]);
             } else {
-                $tx->execute('insert into auth.two_factors (user_id, secret, backup_codes, verified) values (?, ?, ?, false)', [$user['id'], $encryptedSecret, $encryptedCodes]);
+                $tx->execute('insert into auth_two_factors (user_id, secret, backup_codes, verified) values (?, ?, ?, false)', [$user['id'], $encryptedSecret, $encryptedCodes]);
             }
         });
 
@@ -335,7 +335,7 @@ final class AuthService
         $found = $this->requireSession($request);
         $password = $request->string('password');
         $user = $found['user'];
-        $twoFactor = $this->db->withAuthContext(fn (Tx $tx) => $tx->first('select secret from auth.two_factors where user_id = ?', [$user['id']]));
+        $twoFactor = $this->db->withAuthContext(fn (Tx $tx) => $tx->first('select secret from auth_two_factors where user_id = ?', [$user['id']]));
         if ($twoFactor === null) {
             throw AuthException::code(400, 'TOTP_NOT_ENABLED');
         }
@@ -354,7 +354,7 @@ final class AuthService
         $user = $challenge['user'];
         $isSignIn = $challenge['session'] === null;
 
-        $twoFactor = $this->db->withAuthContext(fn (Tx $tx) => $tx->first('select * from auth.two_factors where user_id = ?', [$user['id']]));
+        $twoFactor = $this->db->withAuthContext(fn (Tx $tx) => $tx->first('select * from auth_two_factors where user_id = ?', [$user['id']]));
         if ($twoFactor === null || ($isSignIn && $twoFactor['verified'] === false)) {
             throw AuthException::code(400, 'TOTP_NOT_ENABLED');
         }
@@ -384,13 +384,13 @@ final class AuthService
             // First verified code: two-step sign-in is now on, under a fresh session.
             $this->db->withAuthContext(function (Tx $tx) use ($user, $challenge, $twoFactor, $request) {
                 if (! $user['two_factor_enabled']) {
-                    $tx->execute('update auth.users set two_factor_enabled = true, updated_at = now() where id = ?', [$user['id']]);
+                    $tx->execute('update auth_users set two_factor_enabled = true, updated_at = now(6) where id = ?', [$user['id']]);
                     $old = $challenge['session'];
                     $session = $this->createSession($tx, $user['id'], $old['ip_address'], $old['user_agent']);
                     $this->setSessionCookie($request, $session['token']);
-                    $tx->execute('delete from auth.sessions where token = ?', [$old['token']]);
+                    $tx->execute('delete from auth_sessions where token = ?', [$old['token']]);
                 }
-                $tx->execute('update auth.two_factors set verified = true where id = ?', [$twoFactor['id']]);
+                $tx->execute('update auth_two_factors set verified = true where id = ?', [$twoFactor['id']]);
             });
         }
 
@@ -404,7 +404,7 @@ final class AuthService
         $user = $challenge['user'];
         $isSignIn = $challenge['session'] === null;
 
-        $twoFactor = $this->db->withAuthContext(fn (Tx $tx) => $tx->first('select * from auth.two_factors where user_id = ?', [$user['id']]));
+        $twoFactor = $this->db->withAuthContext(fn (Tx $tx) => $tx->first('select * from auth_two_factors where user_id = ?', [$user['id']]));
         if ($twoFactor === null) {
             throw AuthException::code(400, 'BACKUP_CODES_NOT_ENABLED');
         }
@@ -429,7 +429,7 @@ final class AuthService
         $remaining = Crypto::encrypt($this->config->secret, json_encode(array_values(array_filter($codes, fn ($c) => $c !== $code))));
         // Compare-and-set on the stored list, so one code cannot be spent twice at once.
         $spent = $this->db->withAuthContext(fn (Tx $tx) => $tx->execute(
-            'update auth.two_factors set backup_codes = ? where id = ? and backup_codes = ?',
+            'update auth_two_factors set backup_codes = ? where id = ? and backup_codes = ?',
             [$remaining, $twoFactor['id'], $twoFactor['backup_codes']],
         ));
         if ($spent !== 1) {
@@ -465,7 +465,7 @@ final class AuthService
             if ($verification === null) {
                 return null;
             }
-            $user = $tx->first('select * from auth.users where id = ?', [$verification['value']]);
+            $user = $tx->first('select * from auth_users where id = ?', [$verification['value']]);
 
             return $user === null ? null : ['user' => $user, 'expiresIn' => $verification['expires_in']];
         });
@@ -513,7 +513,7 @@ final class AuthService
             if ($consumed === null || $consumed['value'] !== $user['id']) {
                 return null;
             }
-            if ($tx->value('select disabled_at from auth.users where id = ?', [$user['id']]) !== null) {
+            if ($tx->value('select disabled_at from auth_users where id = ?', [$user['id']]) !== null) {
                 throw new AuthException(403, null, 'This account has been disabled');
             }
 
@@ -534,10 +534,10 @@ final class AuthService
             return;
         }
         $locked = $this->db->withAuthContext(function (Tx $tx) use ($twoFactor) {
-            if ($tx->value('select locked_until > now() from auth.two_factors where id = ?', [$twoFactor['id']]) === true) {
+            if ($tx->value('select locked_until > now(6) from auth_two_factors where id = ?', [$twoFactor['id']]) === true) {
                 return true;
             }
-            $tx->execute('update auth.two_factors set failed_verification_count = 0, locked_until = null where id = ? and locked_until <= now()', [$twoFactor['id']]);
+            $tx->execute('update auth_two_factors set failed_verification_count = 0, locked_until = null where id = ? and locked_until <= now(6)', [$twoFactor['id']]);
 
             return false;
         });
@@ -549,16 +549,17 @@ final class AuthService
     private function recordFailure(string $twoFactorId): void
     {
         $this->db->withAuthContext(function (Tx $tx) use ($twoFactorId) {
-            $count = $tx->value('update auth.two_factors set failed_verification_count = coalesce(failed_verification_count, 0) + 1 where id = ? returning failed_verification_count', [$twoFactorId]);
+            $tx->execute('update auth_two_factors set failed_verification_count = coalesce(failed_verification_count, 0) + 1 where id = ?', [$twoFactorId]);
+            $count = $tx->value('select failed_verification_count from auth_two_factors where id = ?', [$twoFactorId]);
             if ((int) $count >= self::LOCKOUT_FAILURES) {
-                $tx->execute('update auth.two_factors set locked_until = now() + make_interval(secs => ?) where id = ? and failed_verification_count >= ?', [self::LOCKOUT_SECONDS, $twoFactorId, self::LOCKOUT_FAILURES]);
+                $tx->execute('update auth_two_factors set locked_until = now(6) + interval ? second where id = ? and failed_verification_count >= ?', [self::LOCKOUT_SECONDS, $twoFactorId, self::LOCKOUT_FAILURES]);
             }
         });
     }
 
     private function resetFailures(string $twoFactorId): void
     {
-        $this->db->withAuthContext(fn (Tx $tx) => $tx->execute('update auth.two_factors set failed_verification_count = 0, locked_until = null where id = ?', [$twoFactorId]));
+        $this->db->withAuthContext(fn (Tx $tx) => $tx->execute('update auth_two_factors set failed_verification_count = 0, locked_until = null where id = ?', [$twoFactorId]));
     }
 
     // -------------------------------------------------------------- sessions
@@ -573,22 +574,23 @@ final class AuthService
         $rememberOnly = $this->cookie($request, 'dont_remember') !== null;
 
         $result = $this->db->withAuthContext(function (Tx $tx) use ($token, $refresh, $rememberOnly) {
-            $session = $tx->first('select *, expires_at < now() as expired, expires_at - make_interval(secs => ?) + make_interval(secs => ?) <= now() as stale from auth.sessions where token = ?', [AuthConfig::SESSION_SECONDS, AuthConfig::SESSION_UPDATE_AGE, $token]);
+            $session = $tx->first('select *, expires_at < now(6) as expired, expires_at - interval ? second + interval ? second <= now(6) as stale from auth_sessions where token = ? for update', [AuthConfig::SESSION_SECONDS, AuthConfig::SESSION_UPDATE_AGE, $token]);
             if ($session === null) {
                 return ['gone' => true];
             }
             if ($session['expired']) {
-                $tx->execute('delete from auth.sessions where token = ?', [$token]);
+                $tx->execute('delete from auth_sessions where token = ?', [$token]);
 
                 return ['gone' => true];
             }
-            $user = $tx->first('select * from auth.users where id = ?', [$session['user_id']]);
+            $user = $tx->first('select * from auth_users where id = ?', [$session['user_id']]);
             if ($user === null) {
                 return ['gone' => true];
             }
             $refreshed = false;
             if ($refresh && ! $rememberOnly && $session['stale']) {
-                $session = $tx->first('update auth.sessions set expires_at = now() + make_interval(secs => ?), updated_at = now() where token = ? returning *', [AuthConfig::SESSION_SECONDS, $token]) ?? $session;
+                $tx->execute('update auth_sessions set expires_at = now(6) + interval ? second, updated_at = now(6) where token = ?', [AuthConfig::SESSION_SECONDS, $token]);
+                $session = $tx->first('select * from auth_sessions where token = ?', [$token]) ?? $session;
                 $refreshed = true;
             }
 
@@ -617,10 +619,13 @@ final class AuthService
 
     private function createSession(Tx $tx, string $userId, ?string $ip, ?string $userAgent): array
     {
-        return $tx->first(
-            'insert into auth.sessions (user_id, token, expires_at, ip_address, user_agent) values (?, ?, now() + make_interval(secs => ?), ?, ?) returning *',
-            [$userId, Crypto::generateId(32), AuthConfig::SESSION_SECONDS, $ip ?? '', $userAgent ?? ''],
+        $id = Crypto::uuid();
+        $tx->execute(
+            'insert into auth_sessions (id, user_id, token, expires_at, ip_address, user_agent) values (?, ?, ?, now(6) + interval ? second, ?, ?)',
+            [$id, $userId, Crypto::generateId(32), AuthConfig::SESSION_SECONDS, $ip ?? '', $userAgent ?? ''],
         );
+
+        return $tx->first('select * from auth_sessions where id = ?', [$id]);
     }
 
     private function setSessionCookie(AuthRequest $request, string $token): void
@@ -646,7 +651,7 @@ final class AuthService
     private function createVerification(Tx $tx, string $identifier, string $value, int $seconds): void
     {
         $tx->execute(
-            'insert into auth.verifications (identifier, value, expires_at) values (?, ?, now() + make_interval(secs => ?))',
+            'insert into auth_verifications (identifier, value, expires_at) values (?, ?, now(6) + interval ? second)',
             [Crypto::hashIdentifier($identifier), $value, $seconds],
         );
     }
@@ -655,8 +660,8 @@ final class AuthService
     private function findVerification(Tx $tx, string $identifier): ?array
     {
         return $tx->first(
-            'select id, value, expires_at < now() as expired, greatest(0, ceil(extract(epoch from expires_at - now())))::int as expires_in
-             from auth.verifications where identifier = ? order by created_at desc limit 1',
+            'select id, value, expires_at < now(6) as expired, cast(greatest(0, ceil(timestampdiff(microsecond, now(6), expires_at) / 1000000)) as signed) as expires_in
+             from auth_verifications where identifier = ? order by created_at desc limit 1',
             [Crypto::hashIdentifier($identifier)],
         );
     }
@@ -664,13 +669,18 @@ final class AuthService
     /** Deletes the token and returns it; null when it is missing, expired or already used. */
     private function consumeVerification(Tx $tx, string $identifier): ?array
     {
+        // Lock, read and delete: whoever deletes the rows wins.
         $rows = $tx->select(
-            'delete from auth.verifications where identifier = ? returning value, expires_at < now() as expired, created_at',
+            'select id, value, expires_at < now(6) as expired, created_at from auth_verifications where identifier = ? for update',
             [Crypto::hashIdentifier($identifier)],
         );
-        if ($rows === []) {
+        if ($rows === [] || $tx->execute('delete from auth_verifications where id in (?)', [array_column($rows, 'id')]) !== count($rows)) {
             return null;
         }
+        foreach ($rows as &$row) {
+            unset($row['id']);
+        }
+        unset($row);
         usort($rows, fn ($a, $b) => strcmp($b['created_at'], $a['created_at']));
 
         return $rows[0]['expired'] ? null : $rows[0];
@@ -681,7 +691,7 @@ final class AuthService
     private function validatePassword(string $userId, string $password): bool
     {
         $this->assertNotTooLong($password);
-        $stored = $this->db->withAuthContext(fn (Tx $tx) => $tx->value("select password from auth.accounts where user_id = ? and provider_id = 'credential'", [$userId]));
+        $stored = $this->db->withAuthContext(fn (Tx $tx) => $tx->value("select password from auth_accounts where user_id = ? and provider_id = 'credential'", [$userId]));
 
         return is_string($stored) && $this->passwords->verify($stored, $password);
     }
@@ -703,7 +713,7 @@ final class AuthService
     // ------------------------------------------------------------ rate limit
 
     /**
-     * Fixed window per client address and endpoint, stored in auth.rate_limits
+     * Fixed window per client address and endpoint, stored in auth_rate_limits
      * so it holds across PHP workers. Callers without a verifiable address
      * share one bucket per endpoint. Returns seconds to wait, or null.
      */
@@ -715,25 +725,26 @@ final class AuthService
 
         return $this->db->withAuthContext(function (Tx $tx) use ($key, $windowMs, $max) {
             $now = (int) floor(microtime(true) * 1000);
-            // One statement decides: new key, expired window, or one more inside the window.
-            $allowed = $tx->first(
-                'insert into auth.rate_limits (key, count, last_request) values (?, 1, ?)
-                 on conflict (key) do update set
-                   count = case when ? - auth.rate_limits.last_request >= ? then 1 else auth.rate_limits.count + 1 end,
-                   last_request = excluded.last_request
-                 where ? - auth.rate_limits.last_request >= ? or auth.rate_limits.count < ?
-                 returning count',
-                [$key, $now, $now, $windowMs, $now, $windowMs, $max],
+            // The row is created if missing and locked, so concurrent requests decide one at a time:
+            // new key, expired window, or one more inside the window.
+            $tx->execute(
+                'insert into auth_rate_limits (`key`, count, last_request) values (?, 0, 0)
+                 on duplicate key update `key` = `key`',
+                [$key],
             );
-            if ($allowed !== null) {
-                if ($allowed['count'] === 1) {
+            $row = $tx->first('select count, last_request from auth_rate_limits where `key` = ? for update', [$key]);
+            $expired = $now - (int) $row['last_request'] >= $windowMs;
+            if ($expired || (int) $row['count'] < $max) {
+                $count = $expired ? 1 : (int) $row['count'] + 1;
+                $tx->execute('update auth_rate_limits set count = ?, last_request = ? where `key` = ?', [$count, $now, $key]);
+                if ($count === 1) {
                     // A window just started: drop rows older than the longest window.
-                    $tx->execute('delete from auth.rate_limits where last_request < ?', [$now - 60000]);
+                    $tx->execute('delete from auth_rate_limits where last_request < ?', [$now - 60000]);
                 }
 
                 return null;
             }
-            $last = (int) $tx->value('select last_request from auth.rate_limits where key = ?', [$key]);
+            $last = (int) $row['last_request'];
 
             return max(1, (int) ceil(($last + $windowMs - $now) / 1000));
         });

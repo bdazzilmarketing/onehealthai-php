@@ -15,18 +15,18 @@ final class Roles
 {
     public static function isSuperAdmin(UserScope $db, string $userId): bool
     {
-        return self::check($db, 'select public.is_super_admin(?) as v', $userId);
+        return self::check($db, 'select is_super_admin(?) as v', $userId);
     }
 
     public static function isUserAdmin(UserScope $db, string $userId): bool
     {
-        return self::check($db, "select public.has_role(?, 'admin'::public.app_role) as v", $userId)
+        return self::check($db, "select has_role(?, 'admin'::app_role) as v", $userId)
             || self::isSuperAdmin($db, $userId);
     }
 
     public static function isSecurityAuditor(UserScope $db, string $userId): bool
     {
-        return self::check($db, 'select public.is_security_auditor(?) as v', $userId);
+        return self::check($db, 'select is_security_auditor(?) as v', $userId);
     }
 
     public static function requireAdmin(UserScope $db, string $userId): void

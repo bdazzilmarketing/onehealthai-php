@@ -63,10 +63,10 @@ final class CronJobs
     public function maintenance(): array
     {
         return $this->db->withServiceContext(function (Tx $tx) {
-            $tx->select('select public.ai_quota_cleanup()');
-            $sessions = $tx->execute('delete from auth.sessions where expires_at < now()');
-            $verifications = $tx->execute('delete from auth.verifications where expires_at < now()');
-            $emails = $tx->execute("delete from public.email_deliveries where created_at < now() - interval '30 days'");
+            $tx->select('select ai_quota_cleanup()');
+            $sessions = $tx->execute('delete from auth_sessions where expires_at < now(6)');
+            $verifications = $tx->execute('delete from auth_verifications where expires_at < now(6)');
+            $emails = $tx->execute("delete from email_deliveries where created_at < now(6) - interval 30 day");
 
             return ['expiredSessions' => $sessions, 'expiredLinks' => $verifications, 'emailRecords' => $emails];
         });

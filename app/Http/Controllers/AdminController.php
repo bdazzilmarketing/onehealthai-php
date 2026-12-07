@@ -317,7 +317,7 @@ final class AdminController
             Roles::requireAdminViewer($staff->db, $staff->userId);
             try {
                 return $staff->db->run(fn (Tx $tx) => $tx->rows(
-                    'select id, email, active, created_at from public.sales_report_recipients order by created_at',
+                    'select id, email, active, created_at from sales_report_recipients order by created_at',
                 ));
             } catch (\Throwable) {
                 throw new AppError('Unable to load recipients');
@@ -333,7 +333,7 @@ final class AdminController
             // The insert runs as the signed-in user, so row-level security enforces the admin-only rule too.
             try {
                 $staff->db->run(fn (Tx $tx) => $tx->execute(
-                    'insert into public.sales_report_recipients (email, created_by) values (?, ?)', [$email, $staff->userId],
+                    'insert into sales_report_recipients (email, created_by) values (?, ?)', [$email, $staff->userId],
                 ));
             } catch (\Throwable $error) {
                 throw new AppError(Db::errorCode($error) === '23505' ? 'This email is already a recipient' : 'Unable to add recipient');
@@ -351,7 +351,7 @@ final class AdminController
             Roles::requireAdmin($staff->db, $staff->userId);
             try {
                 $removed = $staff->db->run(fn (Tx $tx) => $tx->select(
-                    'delete from public.sales_report_recipients where id = ? returning email', [$id],
+                    'delete from sales_report_recipients where id = ? returning email', [$id],
                 ));
             } catch (\Throwable) {
                 $removed = [];

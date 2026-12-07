@@ -42,7 +42,7 @@ final class LeadSessions
         if ($existingId !== null && Db::isUuid($existingId)) {
             try {
                 $existing = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-                    'select '.self::COLUMNS.' from public.calculator_sessions where id = ?',
+                    'select '.self::COLUMNS.' from calculator_sessions where id = ?',
                     [$existingId],
                 ));
             } catch (\Throwable) {
@@ -52,13 +52,13 @@ final class LeadSessions
             if ($existing && $existing['email'] === $lead['email']) {
                 try {
                     $updated = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-                        'update public.calculator_sessions set
+                        'update calculator_sessions set
                             full_name = ?,
                             company = ?,
                             phone = ?,
                             phone_normalized = ?,
                             selected_mode = ?,
-                            last_seen_at = now()
+                            last_seen_at = now(6)
                           where id = ?
                           returning '.self::COLUMNS,
                         [$lead['fullName'], $lead['company'], $lead['phone'], Lead::normalizePhone($lead['phone']), $mode, $existingId],
@@ -75,7 +75,7 @@ final class LeadSessions
         $data = null;
         try {
             $data = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-                'insert into public.calculator_sessions (full_name, company, phone, phone_normalized, email, selected_mode)
+                'insert into calculator_sessions (full_name, company, phone, phone_normalized, email, selected_mode)
                  values (?, ?, ?, ?, ?, ?)
                  returning '.self::COLUMNS,
                 [$lead['fullName'], $lead['company'], $lead['phone'], Lead::normalizePhone($lead['phone']), $lead['email'], $mode],

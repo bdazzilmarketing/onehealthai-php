@@ -36,7 +36,7 @@ final class OpenAi
     {
         try {
             $row = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-                "select id, version_number, prompt_text, model from public.ai_prompt_versions
+                "select id, version_number, prompt_text, model from ai_prompt_versions
                  where status = 'active' order by version_number desc limit 1"));
         } catch (\Throwable) {
             $row = null;

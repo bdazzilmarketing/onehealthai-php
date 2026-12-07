@@ -119,7 +119,7 @@ final class Submissions
             $findExisting = function () use ($session, $key) {
                 try {
                     $rows = $this->db->withServiceContext(fn (Tx $tx) => $tx->select(
-                        'select id, reference_id from public.calculator_submissions
+                        'select id, reference_id from calculator_submissions
                          where calculator_session_id = ? and idempotency_key = ?',
                         [$session['sessionId'], $key],
                     ));
@@ -158,7 +158,7 @@ final class Submissions
             $inserted = null;
             try {
                 $inserted = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-                    "insert into public.calculator_submissions (
+                    "insert into calculator_submissions (
                         reference_id, calculator_session_id, idempotency_key, selected_mode,
                         full_name, company, phone, email,
                         calculation_version, calculation_id, currency, internal_total, public_low, public_high,

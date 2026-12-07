@@ -13,6 +13,7 @@ use App\Auth\AuthConfig;
 use App\Auth\AuthService;
 use App\Auth\Identity;
 use App\Database\Db;
+use App\Database\DbRoles;
 use App\Mail\TemplateEmails;
 use App\Mail\TemplateMailer;
 use App\Mail\Transports;
@@ -35,7 +36,19 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        $this->app->singleton(Db::class, fn () => new Db(fn () => Connections::connection('pgsql')->getPdo()));
+        $this->app->singleton(Db::class, function () {
+            $configured = false;
+
+            return new Db(function () use (&$configured) {
+                $pdo = Connections::connection('onehealth')->getPdo();
+                if (! $configured) {
+                    Db::configureSession($pdo);
+                    $configured = true;
+                }
+
+                return $pdo;
+            }, DbRoles::fromConfig());
+        });
         $this->app->singleton(AuthConfig::class, fn () => AuthConfig::fromEnv(config('onehealth.env')));
         $this->app->singleton(AuthService::class);
         $this->app->singleton(Identity::class);

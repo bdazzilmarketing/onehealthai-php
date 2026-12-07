@@ -26,7 +26,7 @@ final class CalculatorService
     {
         try {
             $loaded = $this->db->withServiceContext(function (Tx $tx) {
-                $versions = $tx->select("select id, workbook_type, version_number from public.dataset_versions where status = 'published'");
+                $versions = $tx->select("select id, workbook_type, version_number from dataset_versions where status = 'published'");
                 if ($versions === []) {
                     return null;
                 }
@@ -34,21 +34,21 @@ final class CalculatorService
 
                 return [
                     'versions' => $versions,
-                    'labs' => $tx->select('select id, code, name, dataset_version_id, display_order from public.laboratories
+                    'labs' => $tx->select('select id, code, name, dataset_version_id, display_order from laboratories
                         where dataset_version_id = any(?::uuid[]) and active', [$ids]),
-                    'subLabs' => $tx->select('select id, name, laboratory_id, dataset_version_id, display_order from public.sub_labs
+                    'subLabs' => $tx->select('select id, name, laboratory_id, dataset_version_id, display_order from sub_labs
                         where dataset_version_id = any(?::uuid[]) and active order by display_order', [$ids]),
-                    'groups' => $tx->select('select id, sub_lab_id, laboratory_id, group_name, display_order from public.parameter_groups
+                    'groups' => $tx->select('select id, sub_lab_id, laboratory_id, group_name, display_order from parameter_groups
                         where dataset_version_id = any(?::uuid[]) order by display_order', [$ids]),
-                    'categories' => $tx->select('select id, sub_lab_id, laboratory_id, category_name, display_order from public.hardware_categories
+                    'categories' => $tx->select('select id, sub_lab_id, laboratory_id, category_name, display_order from hardware_categories
                         where dataset_version_id = any(?::uuid[]) order by display_order', [$ids]),
                     'parameters' => $tx->select('select id, sub_lab_id, laboratory_id, parameter_group_id, parameter_name, optional_notes,
                                price_per_test, display_order
-                        from public.parameters
+                        from parameters
                         where dataset_version_id = any(?::uuid[]) and active order by display_order', [$ids]),
                     'hardware' => $tx->select('select id, sub_lab_id, laboratory_id, parameter_group_id, hardware_category_id, hardware_name,
                                price, display_order
-                        from public.hardware
+                        from hardware
                         where dataset_version_id = any(?::uuid[]) and active order by display_order', [$ids]),
                 ];
             });
@@ -92,7 +92,7 @@ final class CalculatorService
     {
         // As before, an unreadable setting falls back to the defaults below.
         try {
-            $raw = $this->db->withServiceContext(fn (Tx $tx) => $tx->value("select value from public.settings where key = 'calculator_variance'"));
+            $raw = $this->db->withServiceContext(fn (Tx $tx) => $tx->value("select value from settings where key = 'calculator_variance'"));
             $value = is_string($raw) ? json_decode($raw, true) : null;
         } catch (\Throwable) {
             $value = null;

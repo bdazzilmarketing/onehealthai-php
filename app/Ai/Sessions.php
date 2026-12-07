@@ -54,7 +54,7 @@ final class Sessions
         }
         try {
             $row = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-                'select '.self::COLUMNS.' from public.ai_conversations where id = ? and visitor_hash = ?', [$id, $visitorHash]));
+                'select '.self::COLUMNS.' from ai_conversations where id = ? and visitor_hash = ?', [$id, $visitorHash]));
         } catch (\Throwable) {
             throw new RuntimeException('SESSION_UNAVAILABLE');
         }
@@ -74,7 +74,7 @@ final class Sessions
         }
         try {
             $row = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-                'insert into public.ai_conversations (visitor_hash) values (?) returning '.self::COLUMNS, [$visitorHash]));
+                'insert into ai_conversations (visitor_hash) values (?) returning '.self::COLUMNS, [$visitorHash]));
         } catch (\Throwable) {
             $row = null;
         }
@@ -94,7 +94,7 @@ final class Sessions
     {
         try {
             $rows = $this->db->withServiceContext(fn (Tx $tx) => $tx->select(
-                'update public.ai_conversations set
+                'update ai_conversations set
                     turns = ?,
                     history = ?::jsonb,
                     proposed = ?::jsonb,
@@ -102,7 +102,7 @@ final class Sessions
                     prompt_version_id = ?,
                     prompt_version_number = ?,
                     model = ?,
-                    updated_at = clock_timestamp()
+                    updated_at = sysdate(6)
                  where id = ? and visitor_hash = ? and updated_at = ?::timestamptz
                  returning updated_at',
                 [
@@ -129,7 +129,7 @@ final class Sessions
         }
         try {
             $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
-                'delete from public.ai_conversations where id = ? and visitor_hash = ?', [$id, $visitorHash]));
+                'delete from ai_conversations where id = ? and visitor_hash = ?', [$id, $visitorHash]));
         } catch (\Throwable) {
             // nothing to clear
         }

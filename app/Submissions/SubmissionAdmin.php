@@ -23,7 +23,7 @@ final class SubmissionAdmin
             return $this->db->withServiceContext(fn (Tx $tx) => $tx->rows(
                 'select id, reference_id, created_at, full_name, company, email, phone, selected_mode, currency,
                         public_low, public_high, make_delivery_status, report_status, email_status
-                 from public.calculator_submissions order by created_at desc limit ?', [$limit],
+                 from calculator_submissions order by created_at desc limit ?', [$limit],
             ));
         } catch (\Throwable) {
             throw new AppError('Unable to load submissions');
@@ -33,7 +33,7 @@ final class SubmissionAdmin
     public function detail(string $id): ?array
     {
         try {
-            return $this->db->withServiceContext(fn (Tx $tx) => $tx->rows('select * from public.calculator_submissions where id = ?', [$id]))[0] ?? null;
+            return $this->db->withServiceContext(fn (Tx $tx) => $tx->rows('select * from calculator_submissions where id = ?', [$id]))[0] ?? null;
         } catch (\Throwable) {
             throw new AppError('Unable to load submission');
         }
@@ -48,7 +48,7 @@ final class SubmissionAdmin
     {
         try {
             $data = $this->db->withServiceContext(fn (Tx $tx) => $tx->rows(
-                'select id, reference_id, make_payload_snapshot from public.calculator_submissions where id = ?', [$id],
+                'select id, reference_id, make_payload_snapshot from calculator_submissions where id = ?', [$id],
             ))[0] ?? null;
         } catch (\Throwable) {
             $data = null;
@@ -81,7 +81,7 @@ final class SubmissionAdmin
         // The outcome is recorded best effort; the attempt count increments atomically.
         try {
             $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
-                'update public.calculator_submissions set
+                'update calculator_submissions set
                    make_delivery_status = ?,
                    make_delivery_attempted_at = ?,
                    make_delivery_completed_at = ?,
