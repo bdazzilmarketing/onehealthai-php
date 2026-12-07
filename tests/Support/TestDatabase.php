@@ -2,6 +2,7 @@
 
 namespace Tests\Support;
 
+use App\Auth\Crypto;
 use App\Database\Db;
 use App\Database\DbRoles;
 use App\Database\Provisioning;
@@ -83,6 +84,47 @@ final class TestDatabase
         $pdo ??= $this->connect($this->appUrl);
 
         return new Db(fn () => $pdo, $this->roles);
+    }
+
+    /**
+     * Inserts one row as the given connection (usually the migration login)
+     * and answers its id, as INSERT ... RETURNING id did: generates the id
+     * when the row has none, fills the hidden sub_lab_key of parameter_groups,
+     * and takes PostgreSQL's 't'/'f' for booleans.
+     */
+    public static function insert(PDO $pdo, string $table, array $row): string
+    {
+        if (! in_array($table, ['settings', 'ai_global_usage', 'ai_rate_buckets', 'email_deliveries', 'auth_rate_limits', 'ai_quota_settings'], true) && ! array_key_exists('id', $row)) {
+            $row = ['id' => Crypto::uuid()] + $row;
+        }
+        if ($table === 'parameter_groups') {
+            $row['sub_lab_key'] = $row['sub_lab_id'] ?? '00000000-0000-0000-0000-000000000000';
+        }
+        $row = array_map(fn ($value) => match ($value) {
+            't', true => 1,
+            'f', false => 0,
+            default => $value,
+        }, $row);
+        $columns = implode(', ', array_map(fn (string $name) => "`{$name}`", array_keys($row)));
+        $marks = implode(', ', array_fill(0, count($row), '?'));
+        $pdo->prepare("insert into `{$table}` ({$columns}) values ({$marks})")->execute(array_values($row));
+
+        return (string) ($row['id'] ?? $row['key'] ?? '');
+    }
+
+    /** SHOW GRANTS for a role or login, read as the server administrator. */
+    public function grants(string $grantee): array
+    {
+        return $this->admin->query("show grants for {$grantee}")->fetchAll(PDO::FETCH_COLUMN);
+    }
+
+    /** A runtime-login connection with one runtime role active ('service', 'authenticated' or 'auth'), as Db would set it. */
+    public function asRole(string $role): PDO
+    {
+        $pdo = $this->connect($this->appUrl);
+        $pdo->exec('SET ROLE `'.$this->roles->{$role}.'`');
+
+        return $pdo;
     }
 
     /** Laravel configuration that points the application at this database. */

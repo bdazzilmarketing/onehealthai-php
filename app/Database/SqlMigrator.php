@@ -75,7 +75,8 @@ final class SqlMigrator
                 }
                 try {
                     foreach (self::statements(strtr($file['body'], $placeholders)) as $statement) {
-                        $pdo->exec($statement);
+                        // query() + closeCursor(): a statement that answers rows must not block the next one.
+                        $pdo->query($statement)->closeCursor();
                     }
                     $insert = $pdo->prepare('insert into onehealth_schema_migrations (name, sha256) values (?, ?)');
                     $insert->execute([$file['name'], $file['sha256']]);

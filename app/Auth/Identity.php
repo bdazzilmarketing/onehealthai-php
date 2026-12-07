@@ -28,7 +28,7 @@ final class Identity
         if ($user === null) {
             throw new UnauthorizedException;
         }
-        $roles = $this->db->withServiceContext(fn (Tx $tx) => array_column($tx->select('select role::text as role from user_roles where user_id = ?', [$user['id']]), 'role'));
+        $roles = $this->db->withServiceContext(fn (Tx $tx) => array_column($tx->select('select role from user_roles where user_id = ?', [$user['id']]), 'role'));
 
         return [
             'id' => $user['id'],

@@ -2,6 +2,7 @@
 
 namespace App\Submissions;
 
+use App\Auth\Crypto;
 use App\Database\Db;
 use App\Database\Tx;
 use App\Support\Audit;
@@ -157,18 +158,18 @@ final class Submissions
             $error = null;
             $inserted = null;
             try {
-                $inserted = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
+                $newId = Crypto::uuid();
+                $inserted = $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
                     "insert into calculator_submissions (
-                        reference_id, calculator_session_id, idempotency_key, selected_mode,
+                        id, reference_id, calculator_session_id, idempotency_key, selected_mode,
                         full_name, company, phone, email,
                         calculation_version, calculation_id, currency, internal_total, public_low, public_high,
                         dataset_versions, configuration_snapshot, internal_calculation_snapshot, make_payload_snapshot,
                         make_delivery_status, report_status, email_status)
-                     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?::jsonb,
-                        'disabled', 'pending', 'pending')
-                     returning id, reference_id",
+                     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?::jsonb, ?::jsonb, ?::jsonb,
+                        'disabled', 'pending', 'pending')",
                     [
-                        $referenceId, $session['sessionId'], $key, $session['selectedMode'],
+                        $newId, $referenceId, $session['sessionId'], $key, $session['selectedMode'],
                         $session['fullName'], $session['company'], $session['phone'], $session['email'],
                         $internal['calculationVersion'], $internal['calculationId'], $internal['currency'],
                         (float) $internal['internalTotal'], (float) $publicEstimate['lowerRange'], (float) $publicEstimate['upperRange'],
@@ -179,19 +180,19 @@ final class Submissions
                         // workflow (PDF + built-in email) runs after the response.
                         Js::stringify($payload),
                     ],
-                ));
+                ) === 1 ? ['id' => $newId, 'reference_id' => $referenceId] : null);
             } catch (\Throwable $caught) {
                 $error = $caught;
             }
 
             if ($error || ! $inserted) {
                 // Unique violation = a concurrent duplicate won the race.
-                if ($error && (string) $error->getCode() === '23505') {
+                if ($error && Db::errorCode($error) === '23505') {
                     $race = $findExisting();
 
                     return ['referenceId' => $race['reference_id'] ?? null, 'submissionId' => $race['id'] ?? null, 'isNew' => false];
                 }
-                error_log('[submissions] persist failed '.json_encode(['code' => $error?->getCode()]));
+                error_log('[submissions] persist failed '.json_encode(['code' => $error === null ? null : Db::errorCode($error)]));
 
                 return ['referenceId' => null, 'submissionId' => null, 'isNew' => false];
             }

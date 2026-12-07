@@ -4,6 +4,7 @@ namespace App\Database;
 
 use InvalidArgumentException;
 use PDO;
+use Pdo\Mysql;
 use Throwable;
 
 /**
@@ -135,15 +136,20 @@ final class Db
 
     /**
      * A connection with the session settings every query relies on: UTC
-     * timestamps, READ COMMITTED (PostgreSQL's default), strict mode, and
-     * real prepared statements.
+     * timestamps, READ COMMITTED (PostgreSQL's default), strict mode, real
+     * prepared statements, and UPDATE row counts that count matched rows.
      */
     public static function connectPdo(string $host, int $port, string $database, string $user, string $password): PDO
     {
         $pdo = new PDO(
             sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $host, $port, $database),
             $user, $password,
-            [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_EMULATE_PREPARES => false, PDO::ATTR_STRINGIFY_FETCHES => false],
+            [
+                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_EMULATE_PREPARES => false,
+                PDO::ATTR_STRINGIFY_FETCHES => false,
+                (PHP_VERSION_ID >= 80400 ? Mysql::ATTR_FOUND_ROWS : PDO::MYSQL_ATTR_FOUND_ROWS) => true,
+            ],
         );
         self::configureSession($pdo);
 

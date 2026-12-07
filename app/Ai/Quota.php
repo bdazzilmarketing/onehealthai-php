@@ -93,7 +93,7 @@ final class Quota
     {
         try {
             $rows = $this->db->withServiceContext(fn (Tx $tx) => $tx->select(
-                'select enabled, max_input_chars, max_output_tokens, max_turns from ai_quota_settings where id = true'));
+                'select enabled, max_input_chars, max_output_tokens, max_turns from ai_quota_settings where id = 1'));
         } catch (\Throwable) {
             $rows = null;
         }
@@ -123,18 +123,13 @@ final class Quota
         if (($caller['ipPreviousHash'] ?? '') === '' || ($caller['ipNextHash'] ?? '') === '') {
             throw new RuntimeException('QUOTA_UNAVAILABLE');
         }
-        // Named arguments select the five-argument function. No retry against a
-        // legacy function on migration mismatch: fail closed before any AI.
+        // The five-argument procedure. No retry against a legacy form on
+        // migration mismatch: fail closed before any AI.
         try {
-            $raw = $this->db->withServiceContext(fn (Tx $tx) => $tx->value(
-                'select ai_reserve_quota(
-                    _visitor => ?::text,
-                    _ip => ?::text,
-                    _est_tokens => ?::integer,
-                    _ip_previous => ?::text,
-                    _ip_next => ?::text
-                ) as r',
-                [$caller['visitorHash'], $caller['ipHash'], $estimatedTokens, $caller['ipPreviousHash'], $caller['ipNextHash']]));
+            $raw = $this->db->withServiceContext(fn (Tx $tx) => $tx->call(
+                'ai_reserve_quota',
+                [$caller['visitorHash'], $caller['ipHash'], $estimatedTokens, $caller['ipPreviousHash'], $caller['ipNextHash']],
+            )[0]['result'] ?? null);
         } catch (\Throwable) {
             $raw = null;
         }
@@ -155,8 +150,8 @@ final class Quota
     public function release(string $reservationId, int|float|null $actualTokens): void
     {
         try {
-            $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
-                'select ai_release_quota(_reservation => ?::uuid, _actual_tokens => ?::integer)',
+            $this->db->withServiceContext(fn (Tx $tx) => $tx->call(
+                'ai_release_quota',
                 [$reservationId, $actualTokens === null ? null : (int) $actualTokens]));
         } catch (\Throwable $error) {
             AiLog::write('[ai-quota] release failed', ['code' => Db::errorCode($error)]);

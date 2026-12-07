@@ -31,7 +31,7 @@ class DbProvision extends Command
         $this->line('-- DB_PASSWORD from the environment\'s secret store (never commit it).');
         if ($this->option('mysql')) {
             $this->line('-- MySQL: activate_all_roles_on_login must be OFF (the default) and');
-            $this->line("-- mandatory_roles must not name these roles.");
+            $this->line('-- mandatory_roles must not name these roles.');
         }
         foreach ($statements as $statement) {
             $this->line($statement.';');

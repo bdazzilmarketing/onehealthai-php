@@ -5,6 +5,7 @@ namespace Tests\Database;
 use App\Calculator\CalculationError;
 use App\Calculator\CalculatorService;
 use App\Calculator\PricingUnavailableError;
+use App\Database\Tx;
 use App\Leads\LeadSessions;
 use App\Reports\SalesReportStarter;
 use App\Submissions\Submissions;
@@ -35,17 +36,11 @@ final class CalculatorTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        self::$database = new TestDatabase(55445, 'calc');
+        self::$database = new TestDatabase('calc');
         self::$database->install();
         self::$owner = self::$database->connect(self::$database->migratorUrl);
-        self::$owner->exec('SET ROLE onehealth_owner');
         $insert = function (string $name, string $table, array $row) {
-            $columns = implode(', ', array_keys($row));
-            $marks = implode(', ', array_fill(0, count($row), '?'));
-            $statement = self::$owner->prepare("insert into public.{$table} ({$columns}) values ({$marks}) returning id");
-            $statement->execute(array_values($row));
-
-            return self::$ids[$name] = $statement->fetchColumn();
+            return self::$ids[$name] = TestDatabase::insert(self::$owner, $table, $row);
         };
 
         // Core Lab: two sub-labs, a shared group, hardware with a category, an inactive test.
@@ -86,7 +81,7 @@ final class CalculatorTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        config(['database.connections.pgsql.url' => self::$database->appUrl, 'database.connections.pgsql.sslmode' => 'disable']);
+        config(self::$database->config());
         $this->app->instance(SalesReportStarter::class, new class implements SalesReportStarter
         {
             public function start(string $submissionId): void
@@ -128,7 +123,7 @@ final class CalculatorTest extends TestCase
 
     private static function submissions(): array
     {
-        return self::$owner->query('select * from public.calculator_submissions order by created_at')->fetchAll(PDO::FETCH_ASSOC);
+        return (new Tx(self::$owner))->select('select * from calculator_submissions order by created_at');
     }
 
     public function test_serves_a_public_catalog_without_prices(): void
@@ -188,10 +183,10 @@ final class CalculatorTest extends TestCase
         $this->assertSame(['name' => 'Chemistry', 'annualTestVolume' => 1000.0, 'parameterCount' => 3, 'hardwareCount' => 1], $public['summary'][0]['sections'][0]);
         $this->assertDoesNotMatchRegularExpression('/internalTotal|pricePerTest|subtotal|34837/i', json_encode($public));
 
-        self::$owner->exec("update public.settings set value = '{\"lower_percent\": 10, \"upper_percent\": 12.5, \"currency\": \"USD\"}' where key = 'calculator_variance'");
+        self::$owner->exec("update settings set value = '{\"lower_percent\": 10, \"upper_percent\": 12.5, \"currency\": \"USD\"}' where `key` = 'calculator_variance'");
         $public = $this->app->make(CalculatorService::class)->runCalculation($selection)['publicEstimate'];
         $this->assertSame([31353.0, 39192.0, 'USD'], [$public['lowerRange'], $public['upperRange'], $public['currency']]);
-        self::$owner->exec("update public.settings set value = '{\"lower_percent\": 20, \"upper_percent\": 20, \"currency\": \"AED\"}' where key = 'calculator_variance'");
+        self::$owner->exec("update settings set value = '{\"lower_percent\": 20, \"upper_percent\": 20, \"currency\": \"AED\"}' where `key` = 'calculator_variance'");
     }
 
     public function test_refuses_unpublished_data_and_never_substitutes_a_missing_price(): void
@@ -223,7 +218,7 @@ final class CalculatorTest extends TestCase
         $again = $leads->upsert(['fullName' => 'Test Lead II'] + self::LEAD, 'ai', $session['sessionId']);
         $this->assertSame($session['sessionId'], $again['sessionId']);
         $this->assertSame(['Test Lead II', 'ai'], [$again['fullName'], $again['selectedMode']]);
-        $this->assertSame('+971500000000', self::$owner->query("select phone_normalized from public.calculator_sessions where id = '{$session['sessionId']}'")->fetchColumn());
+        $this->assertSame('+971500000000', self::$owner->query("select phone_normalized from calculator_sessions where id = '{$session['sessionId']}'")->fetchColumn());
 
         // A malformed cookie, an unknown id or another email starts a new session.
         $fresh = $leads->upsert(self::LEAD, 'manual', 'not-a-uuid');
@@ -242,7 +237,7 @@ final class CalculatorTest extends TestCase
         // The same run in another session is a different submission.
         $this->assertTrue($submissions->record($session, $selection, $outcome['internal'], $outcome['publicEstimate'])['isNew']);
 
-        $row = self::$owner->query("select * from public.calculator_submissions where id = '{$stored['submissionId']}'")->fetch(PDO::FETCH_ASSOC);
+        $row = self::$owner->query("select * from calculator_submissions where id = '{$stored['submissionId']}'")->fetch(PDO::FETCH_ASSOC);
         $this->assertEquals($selection, json_decode($row['configuration_snapshot'], true));
         $this->assertEquals($outcome['internal'], json_decode($row['internal_calculation_snapshot'], true));
         $this->assertSame((float) $row['internal_total'], $outcome['internal']['internalTotal']);
@@ -252,7 +247,7 @@ final class CalculatorTest extends TestCase
         $this->assertEquals(self::LEAD, $payload['lead']);
         $this->assertSame($outcome['internal']['internalTotal'], (float) $payload['estimate']['internalTotal']);
 
-        $audit = self::$owner->query("select details from public.audit_log where event_type = 'submission_created' order by created_at limit 1")->fetchColumn();
+        $audit = self::$owner->query("select details from audit_log where event_type = 'submission_created' order by created_at limit 1")->fetchColumn();
         $this->assertSame($stored['submissionId'], json_decode($audit, true)['submissionId']);
     }
 
@@ -268,7 +263,7 @@ final class CalculatorTest extends TestCase
     public function test_estimate_endpoint_validates_the_lead_before_anything_is_stored(): void
     {
         $before = count(self::submissions());
-        $sessions = self::$owner->query('select count(*) from public.calculator_sessions')->fetchColumn();
+        $sessions = self::$owner->query('select count(*) from calculator_sessions')->fetchColumn();
         $response = $this->send('/api/fn/calculateEstimate', ['selection' => self::coreSelection(), 'lead' => ['fullName' => 'A', 'email' => 'nope'], 'mode' => 'manual']);
         $response->assertStatus(200)->assertExactJson(['ok' => false, 'message' => null, 'errors' => [
             'fullName' => 'Please enter your full name.',
@@ -278,7 +273,7 @@ final class CalculatorTest extends TestCase
         ]]);
         $this->assertEmpty($response->headers->getCookies());
         $this->assertCount($before, self::submissions());
-        $this->assertSame($sessions, self::$owner->query('select count(*) from public.calculator_sessions')->fetchColumn());
+        $this->assertSame($sessions, self::$owner->query('select count(*) from calculator_sessions')->fetchColumn());
 
         // A malformed selection is refused outright; a calculation problem is a message.
         $this->send('/api/fn/calculateEstimate', ['selection' => ['labs' => []], 'lead' => self::LEAD])->assertStatus(500)->assertJsonPath('message', 'Invalid input: selection.labs must be a list with at least one item');

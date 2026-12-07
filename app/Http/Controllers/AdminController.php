@@ -317,7 +317,7 @@ final class AdminController
             Roles::requireAdminViewer($staff->db, $staff->userId);
             try {
                 return $staff->db->run(fn (Tx $tx) => $tx->rows(
-                    'select id, email, active, created_at from sales_report_recipients order by created_at',
+                    'select id, email, active, created_at from staff_read_sales_report_recipients order by created_at',
                 ));
             } catch (\Throwable) {
                 throw new AppError('Unable to load recipients');
@@ -330,10 +330,10 @@ final class AdminController
         return self::answer($request, function (Staff $staff, Input $input) {
             $email = $input->email('email', normalize: true, max: 254);
             Roles::requireAdmin($staff->db, $staff->userId);
-            // The insert runs as the signed-in user, so row-level security enforces the admin-only rule too.
+            // The insert runs as the signed-in user through the staff_write_ view, so the database enforces the admin-only rule too.
             try {
                 $staff->db->run(fn (Tx $tx) => $tx->execute(
-                    'insert into sales_report_recipients (email, created_by) values (?, ?)', [$email, $staff->userId],
+                    'insert into staff_write_sales_report_recipients (email, created_by) values (?, ?)', [$email, $staff->userId],
                 ));
             } catch (\Throwable $error) {
                 throw new AppError(Db::errorCode($error) === '23505' ? 'This email is already a recipient' : 'Unable to add recipient');
@@ -350,9 +350,11 @@ final class AdminController
             $id = $input->guid('id');
             Roles::requireAdmin($staff->db, $staff->userId);
             try {
-                $removed = $staff->db->run(fn (Tx $tx) => $tx->select(
-                    'delete from sales_report_recipients where id = ? returning email', [$id],
-                ));
+                $removed = $staff->db->run(function (Tx $tx) use ($id) {
+                    $rows = $tx->select('select email from staff_write_sales_report_recipients where id = ? for update', [$id]);
+
+                    return count($rows) === 1 && $tx->execute('delete from staff_write_sales_report_recipients where id = ?', [$id]) === 1 ? $rows : [];
+                });
             } catch (\Throwable) {
                 $removed = [];
             }

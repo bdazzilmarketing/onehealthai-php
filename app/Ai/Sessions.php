@@ -2,6 +2,7 @@
 
 namespace App\Ai;
 
+use App\Auth\Crypto;
 use App\Database\Db;
 use App\Database\Tx;
 use App\Support\Js;
@@ -73,8 +74,12 @@ final class Sessions
             return $existing;
         }
         try {
-            $row = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-                'insert into ai_conversations (visitor_hash) values (?) returning '.self::COLUMNS, [$visitorHash]));
+            $newId = Crypto::uuid();
+            $row = $this->db->withServiceContext(function (Tx $tx) use ($newId, $visitorHash) {
+                $tx->execute('insert into ai_conversations (id, visitor_hash) values (?, ?)', [$newId, $visitorHash]);
+
+                return $tx->first('select '.self::COLUMNS.' from ai_conversations where id = ?', [$newId]);
+            });
         } catch (\Throwable) {
             $row = null;
         }
@@ -93,7 +98,7 @@ final class Sessions
     public function save(array &$session, string $visitorHash): void
     {
         try {
-            $rows = $this->db->withServiceContext(fn (Tx $tx) => $tx->select(
+            $rows = $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
                 'update ai_conversations set
                     turns = ?,
                     history = ?::jsonb,
@@ -103,8 +108,7 @@ final class Sessions
                     prompt_version_number = ?,
                     model = ?,
                     updated_at = sysdate(6)
-                 where id = ? and visitor_hash = ? and updated_at = ?::timestamptz
-                 returning updated_at',
+                 where id = ? and visitor_hash = ? and updated_at = ?',
                 [
                     $session['turns'],
                     Js::stringify(array_slice($session['history'], -self::HISTORY_MAX_MESSAGES)),
@@ -112,7 +116,9 @@ final class Sessions
                     Js::stringify(array_slice($session['expandedSectionKeys'], 0, 200)),
                     $session['promptVersionId'], $session['promptVersionNumber'], $session['model'],
                     $session['id'], $visitorHash, $session['version'],
-                ]));
+                ]) === 1
+                ? $tx->select('select updated_at from ai_conversations where id = ?', [$session['id']])
+                : []);
         } catch (\Throwable) {
             throw new RuntimeException('SESSION_UNAVAILABLE');
         }

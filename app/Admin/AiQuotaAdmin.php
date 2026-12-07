@@ -38,12 +38,12 @@ final class AiQuotaAdmin
         $since = gmdate('Y-m-d\TH:i:s', time() - 24 * 60 * 60).'.000Z';
         try {
             [$s, $u, $recent, $rejected] = $db->run(fn (Tx $tx) => [
-                $tx->rows('select * from ai_quota_settings where id = true')[0] ?? null,
-                $tx->rows('select * from ai_global_usage where day = ?', [$today])[0] ?? null,
+                $tx->rows('select * from staff_read_ai_quota_settings where id = 1')[0] ?? null,
+                $tx->rows('select * from staff_read_ai_global_usage where day = ?', [$today])[0] ?? null,
                 $tx->rows(
                     "select id, created_at, visitor_hash, outcome, limit_triggered, estimated_tokens, error_category, ip_source
-                     from ai_usage_events where outcome <> 'allowed' order by created_at desc limit 50"),
-                $tx->select("select outcome from ai_usage_events where outcome <> 'allowed' and created_at >= ? limit 5000", [$since]),
+                     from staff_read_ai_usage_events where outcome <> 'allowed' order by created_at desc limit 50"),
+                $tx->select("select outcome from staff_read_ai_usage_events where outcome <> 'allowed' and created_at >= ? limit 5000", [$since]),
             ]);
         } catch (\Throwable) {
             $s = null;
@@ -85,8 +85,8 @@ final class AiQuotaAdmin
         try {
             $names = array_keys($data);
             $updated = $db->run(fn (Tx $tx) => $tx->execute(
-                'update ai_quota_settings set '.implode(', ', array_map(fn (string $name) => "{$name} = ?", $names))
-                .', updated_by = ?, updated_at = now(6) where id = true',
+                'update staff_write_ai_quota_settings set '.implode(', ', array_map(fn (string $name) => "{$name} = ?", $names))
+                .', updated_by = ?, updated_at = now(6) where id = 1',
                 [...array_values($data), $userId],
             ));
         } catch (\Throwable) {

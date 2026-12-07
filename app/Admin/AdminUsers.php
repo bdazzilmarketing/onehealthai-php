@@ -43,16 +43,14 @@ final class AdminUsers
             "select u.id, u.email, u.disabled_at, u.created_at, p.last_login_at,
                     exists (select 1 from auth_accounts a
                             where a.user_id = u.id and a.provider_id = 'credential') as activated,
-                    coalesce(array_to_json(array_agg(r.role::text) filter (where r.role is not null)), '[]')::text as roles
+                    (select group_concat(r.role) from user_roles r where r.user_id = u.id) as roles
              from auth_users u
              left join profiles p on p.id = u.id
-             left join user_roles r on r.user_id = u.id
-             group by u.id, p.last_login_at
              order by u.created_at",
         ));
 
         return array_map(function (array $row) {
-            $owned = json_decode($row['roles'], true);
+            $owned = $row['roles'] === null ? [] : explode(',', $row['roles']);
             $role = 'none';
             foreach (['super_admin', 'admin', 'security_auditor'] as $candidate) {
                 if (in_array($candidate, $owned, true)) {
@@ -173,7 +171,7 @@ final class AdminUsers
 
         $undo = function () use ($userId) {
             try {
-                $this->db->withServiceContext(fn (Tx $tx) => $tx->execute('delete from auth_users where id = ?', [$userId]));
+                $this->db->withServiceContext(fn (Tx $tx) => $tx->call('delete_auth_user', [$userId]));
             } catch (\Throwable) {
             }
         };
@@ -229,7 +227,7 @@ final class AdminUsers
                 if (! $enabled) {
                     $tx->execute('delete from auth_sessions where user_id = ?', [$targetUserId]);
                 }
-                $tx->execute('insert into profiles (id, status) values (?, ?) on conflict (id) do update set status = excluded.status', [$targetUserId, $status]);
+                $tx->execute('insert into profiles (id, status) values (?, ?) on duplicate key update status = values(status)', [$targetUserId, $status]);
 
                 return true;
             });
@@ -254,7 +252,7 @@ final class AdminUsers
     {
         $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
             'insert into profiles (id, email, last_login_at) values (?, ?, now(6))
-             on conflict (id) do update set email = excluded.email, last_login_at = excluded.last_login_at',
+             on duplicate key update email = values(email), last_login_at = values(last_login_at)',
             [$userId, $email],
         ));
         $this->audit->record('auth.login', $userId, $email);
@@ -266,8 +264,8 @@ final class AdminUsers
     private function assertAccountEmailRateLimit(string $actorId, string $targetId): void
     {
         $counts = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-            "select count(*) filter (where details->>'target_user' = ?)::int as target_count,
-                    count(*) filter (where actor_id = ?)::int as actor_count
+            "select cast(coalesce(sum(json_unquote(json_extract(details, '$.target_user')) = ?), 0) as signed) as target_count,
+                    cast(coalesce(sum(actor_id = ?), 0) as signed) as actor_count
              from audit_log
              where event_type in (?, ?) and created_at >= now(6) - interval 1 hour",
             [$targetId, $actorId, ...self::ACCOUNT_EMAIL_EVENTS],

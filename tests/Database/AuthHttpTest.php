@@ -36,15 +36,15 @@ final class AuthHttpTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        self::$database = new TestDatabase(55444, 'http');
+        self::$database = new TestDatabase('http');
         self::$database->install();
         [self::$admin, self::$auditor] = [Crypto::uuid(), Crypto::uuid()];
         $owner = self::$database->connect(self::$database->migratorUrl);
-        $owner->exec('BEGIN; SET LOCAL ROLE onehealth_owner');
+        $owner->exec('BEGIN');
         foreach ([[self::$admin, 'admin@example.test', 'admin'], [self::$auditor, 'auditor@example.test', 'security_auditor']] as [$id, $email, $role]) {
-            $owner->prepare('insert into auth.users (id, email) values (?, ?)')->execute([$id, $email]);
-            $owner->prepare('insert into public.profiles (id, email) values (?, ?)')->execute([$id, $email]);
-            $owner->prepare('insert into public.user_roles (user_id, role) values (?, ?)')->execute([$id, $role]);
+            $owner->prepare('insert into auth_users (id, email) values (?, ?)')->execute([$id, $email]);
+            $owner->prepare('insert into profiles (id, email) values (?, ?)')->execute([$id, $email]);
+            $owner->prepare('insert into user_roles (user_id, role) values (?, ?)')->execute([$id, $role]);
         }
         $owner->exec('COMMIT');
     }
@@ -58,8 +58,7 @@ final class AuthHttpTest extends TestCase
     {
         parent::setUp();
         config([
-            'database.connections.pgsql.url' => self::$database->appUrl,
-            'database.connections.pgsql.sslmode' => 'disable',
+            ...self::$database->config(),
             'onehealth.env.AUTH_SECRET' => str_pad('test-secret-', 48, 'x'),
             'onehealth.env.AUTH_BASE_URL' => self::ORIGIN,
         ]);
@@ -84,7 +83,7 @@ final class AuthHttpTest extends TestCase
             'mfa' => $staff->mfa,
             'admin' => Roles::isUserAdmin($staff->db, $staff->userId),
             'auditor' => Roles::isSecurityAuditor($staff->db, $staff->userId),
-            'uid' => $staff->db->run(fn ($tx) => $tx->value('select auth.uid()::text')),
+            'uid' => $staff->db->run(fn ($tx) => $tx->value('select id from staff_read_profiles')),
         ];
     }
 
@@ -151,7 +150,7 @@ final class AuthHttpTest extends TestCase
         $this->assertStringContainsString('__Secure-onehealth.session_token='.$cookie->getValue().';', (string) $cookie);
 
         $stored = self::$database->connect(self::$database->migratorUrl)
-            ->query("select ip_address from auth.sessions where user_id = '".self::$auditor."'")->fetchColumn();
+            ->query("select ip_address from auth_sessions where user_id = '".self::$auditor."'")->fetchColumn();
         $this->assertNotSame('1.2.3.4', $stored);
 
         $this->send('GET', '/api/auth/get-session', jar: self::$jar)->assertStatus(200)->assertJsonPath('user.id', self::$auditor);

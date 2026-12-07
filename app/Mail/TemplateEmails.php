@@ -41,14 +41,20 @@ final class TemplateEmails implements TemplateMailer
     private function claimDelivery(string $key, string $template, string $recipient): string
     {
         return $this->db->withServiceContext(function (Tx $tx) use ($key, $template, $recipient) {
-            $inserted = $tx->select(
-                "insert into email_deliveries (idempotency_key, template, recipient_hash, status)
-                 values (?, ?, ?, 'sending')
-                 on conflict (idempotency_key) do nothing
-                 returning idempotency_key",
-                [$key, $template, self::recipientHash($recipient)]);
-            if (count($inserted) > 0) {
+            // A duplicate key means an earlier claim exists (ON CONFLICT DO
+            // NOTHING before); in MySQL a failed statement leaves the
+            // transaction usable.
+            try {
+                $tx->execute(
+                    "insert into email_deliveries (idempotency_key, template, recipient_hash, status)
+                     values (?, ?, ?, 'sending')",
+                    [$key, $template, self::recipientHash($recipient)]);
+
                 return 'send';
+            } catch (\PDOException $error) {
+                if (Db::errorCode($error) !== '23505') {
+                    throw $error;
+                }
             }
             $row = $tx->first(
                 'select status, claimed_at < now(6) - interval ? second as stale

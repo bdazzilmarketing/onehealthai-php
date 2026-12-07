@@ -302,17 +302,16 @@ final class SalesReports
         if (self::reportClaimable($state)) {
             // Compare-and-set claim: matches only if nobody claimed since we read the state.
             try {
-                $claimed = count($this->db->withServiceContext(fn (Tx $tx) => $tx->select(
+                $claimed = $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
                     "update calculator_submissions set
                         report_status = 'generating',
                         report_auto_attempts = ?,
                         report_claimed_at = ?
                      where id = ?
                        and report_auto_attempts = ?
-                       ".($state['report_status'] ? 'and report_status = ?' : '').'
-                     returning id',
+                       ".($state['report_status'] ? 'and report_status = ?' : ''),
                     [(int) $state['report_auto_attempts'] + 1, Js::isoNow(), $submissionId, (int) $state['report_auto_attempts'],
-                        ...($state['report_status'] ? [$state['report_status']] : [])]))) === 1;
+                        ...($state['report_status'] ? [$state['report_status']] : [])])) === 1;
             } catch (\Throwable) {
                 $claimed = false;
             }
@@ -333,14 +332,13 @@ final class SalesReports
             return ['skipped' => $report === null, 'report' => $report, 'email' => null];
         }
         try {
-            $emailClaim = count($this->db->withServiceContext(fn (Tx $tx) => $tx->select(
+            $emailClaim = $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
                 "update calculator_submissions set
                     email_status = 'sending', email_claimed_at = ?
                  where id = ?
                    and email_status = ?
-                   and email_attempt_count = ?
-                 returning id",
-                [Js::isoNow(), $submissionId, $state['email_status'] ?? '', (int) $state['email_attempt_count']]))) === 1;
+                   and email_attempt_count = ?",
+                [Js::isoNow(), $submissionId, $state['email_status'] ?? '', (int) $state['email_attempt_count']])) === 1;
         } catch (\Throwable) {
             $emailClaim = false;
         }
