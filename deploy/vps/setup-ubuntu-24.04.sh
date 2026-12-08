@@ -9,6 +9,12 @@
 # The domain defaults to <ip-with-dashes>.sslip.io, which resolves to the server
 # without any DNS change. Secrets are generated here and only stored in
 # /srv/onehealth/app/.env and /root/onehealth-db.cnf (both readable by their owner only).
+#
+# Database security (client conditions, 2026-12-08): own schema `onehealth`;
+# non-human logins only (onehealth_owner for migrations, onehealth_app at run
+# time, both REQUIRE SSL); no global privileges; MariaDB on 127.0.0.1 only and
+# closed in the firewall; TLS required on every TCP connection; InnoDB, logs and
+# temporary files encrypted at rest with AES-256.
 set -euo pipefail
 
 APP_USER=onehealth
@@ -18,6 +24,8 @@ FILES_DIR=$APP_HOME/files
 REPO=git@github.com:bdazzilmarketing/onehealthai-php.git
 DB_NAME=onehealth
 DB_OWNER=onehealth_owner
+DB_HOST=127.0.0.1
+DB_CA=/etc/mysql/ssl/ca.pem
 DB_APP=onehealth_app
 ROLE_PREFIX=onehealth
 OWNER_CNF=/root/onehealth-db.cnf
@@ -26,6 +34,57 @@ PHP=php8.3
 log() { printf '\n== %s\n' "$*"; }
 secret() { openssl rand -base64 48 | tr -d '\n/+=' | cut -c1-48; }
 as_app() { sudo -u "$APP_USER" -H bash -c "cd '$APP_DIR' && $*"; }
+
+# TLS for every TCP connection and InnoDB encryption at rest (AES-256, file key
+# management). MariaDB still listens on 127.0.0.1 only.
+db_security() {
+  local ssl=/etc/mysql/ssl enc=/etc/mysql/encryption
+  install -d -o mysql -g mysql -m 750 "$ssl" "$enc"
+  if [ ! -f "$ssl/server-cert.pem" ]; then
+    openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=onehealth-mariadb-ca" \
+      -keyout "$ssl/ca-key.pem" -out "$ssl/ca.pem" 2>/dev/null
+    openssl req -newkey rsa:3072 -nodes -subj "/CN=127.0.0.1" \
+      -keyout "$ssl/server-key.pem" -out "$ssl/server.csr" 2>/dev/null
+    printf 'subjectAltName=IP:127.0.0.1,DNS:localhost\n' > "$ssl/san.ext"
+    openssl x509 -req -in "$ssl/server.csr" -CA "$ssl/ca.pem" -CAkey "$ssl/ca-key.pem" -CAcreateserial \
+      -days 3650 -extfile "$ssl/san.ext" -out "$ssl/server-cert.pem" 2>/dev/null
+    rm -f "$ssl/server.csr" "$ssl/san.ext"
+    chown mysql:mysql "$ssl"/*; chmod 640 "$ssl"/*-key.pem; chmod 644 "$ssl/ca.pem" "$ssl/server-cert.pem"
+    chmod 755 "$ssl"
+  fi
+  if [ ! -f "$enc/keyfile.enc" ]; then
+    umask 077
+    openssl rand -hex 32 > "$enc/keyfile.key"
+    printf '1;%s\n' "$(openssl rand -hex 32)" \
+      | openssl enc -aes-256-cbc -md sha1 -pass "file:$enc/keyfile.key" -out "$enc/keyfile.enc"
+    chown mysql:mysql "$enc"/*; chmod 400 "$enc"/*
+    umask 022
+  fi
+  cat > /etc/mysql/mariadb.conf.d/90-onehealth-security.cnf <<CNF
+[mariadbd]
+bind-address = 127.0.0.1
+# TLS: every TCP connection must be encrypted (the local socket is root-only administration).
+ssl_ca = $ssl/ca.pem
+ssl_cert = $ssl/server-cert.pem
+ssl_key = $ssl/server-key.pem
+tls_version = TLSv1.2,TLSv1.3
+require_secure_transport = ON
+# Encryption at rest: AES-256 keys from the file key management plugin.
+plugin_load_add = file_key_management
+file_key_management_filename = $enc/keyfile.enc
+file_key_management_filekey = FILE:$enc/keyfile.key
+file_key_management_encryption_algorithm = AES_CBC
+innodb_encrypt_tables = FORCE
+innodb_encrypt_log = ON
+innodb_encrypt_temporary_tables = ON
+innodb_encryption_threads = 4
+encrypt_tmp_disk_tables = ON
+encrypt_tmp_files = ON
+encrypt_binlog = ON
+aria_encrypt_tables = ON
+CNF
+  systemctl restart mariadb
+}
 
 base() {
   log "Packages"
@@ -42,9 +101,9 @@ base() {
   ufw allow OpenSSH
   ufw allow 'Nginx Full'
   ufw --force enable
-  grep -q '^bind-address' /etc/mysql/mariadb.conf.d/50-server.cnf && \
-    sed -i 's/^bind-address.*/bind-address = 127.0.0.1/' /etc/mysql/mariadb.conf.d/50-server.cnf
-  systemctl restart mariadb
+
+  log "MariaDB: TLS required, encryption at rest"
+  db_security
 
   log "Application user"
   id "$APP_USER" >/dev/null 2>&1 || useradd --system --create-home --home-dir "$APP_HOME" --shell /bin/bash "$APP_USER"
@@ -59,13 +118,13 @@ base() {
   mariadb -e "DELETE FROM mysql.global_priv WHERE User=''; DROP DATABASE IF EXISTS test; FLUSH PRIVILEGES;"
   if [ ! -f "$OWNER_CNF" ]; then
     umask 077
-    printf '[client]\nuser=%s\npassword=%s\nsocket=/run/mysqld/mysqld.sock\n' "$DB_OWNER" "$(secret)" > "$OWNER_CNF"
+    printf '[client]\nuser=%s\npassword=%s\nhost=127.0.0.1\nssl-ca=/etc/mysql/ssl/ca.pem\nssl-verify-server-cert\n' "$DB_OWNER" "$(secret)" > "$OWNER_CNF"
   fi
   local owner_pw; owner_pw=$(sed -n 's/^password=//p' "$OWNER_CNF")
   mariadb <<SQL
 CREATE DATABASE IF NOT EXISTS \`$DB_NAME\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER IF NOT EXISTS '$DB_OWNER'@'localhost' IDENTIFIED BY '$owner_pw';
-ALTER USER '$DB_OWNER'@'localhost' IDENTIFIED BY '$owner_pw';
+CREATE USER IF NOT EXISTS '$DB_OWNER'@'127.0.0.1' IDENTIFIED BY '$owner_pw' REQUIRE SSL;
+ALTER USER '$DB_OWNER'@'127.0.0.1' IDENTIFIED BY '$owner_pw' REQUIRE SSL;
 SQL
 
   install -m 750 "$0" /usr/local/sbin/onehealth-setup
@@ -87,9 +146,10 @@ LOG_CHANNEL=stack
 LOG_STACK=single
 LOG_LEVEL=info
 DB_CONNECTION=mariadb
-DATABASE_URL=mysql://$DB_APP:$app_pw@localhost/$DB_NAME
+DATABASE_URL=mysql://$DB_APP:$app_pw@$DB_HOST:3306/$DB_NAME
+MYSQL_ATTR_SSL_CA=$DB_CA
 DB_ROLE_PREFIX=$ROLE_PREFIX
-DB_APP_LOGIN_HOST=localhost
+DB_APP_LOGIN_HOST=$DB_HOST
 SESSION_DRIVER=file
 CACHE_STORE=file
 QUEUE_CONNECTION=sync
@@ -117,7 +177,7 @@ migrate() {
   local owner_pw; owner_pw=$(sed -n 's/^password=//p' "$OWNER_CNF")
   as_app "$PHP artisan config:clear >/dev/null"
   # The migration login is passed for this command only and never written to .env.
-  sudo -u "$APP_USER" -H env MIGRATION_DATABASE_URL="mysql://$DB_OWNER:$owner_pw@localhost/$DB_NAME" \
+  sudo -u "$APP_USER" -H env MIGRATION_DATABASE_URL="mysql://$DB_OWNER:$owner_pw@$DB_HOST:3306/$DB_NAME" \
     bash -c "cd '$APP_DIR' && $PHP artisan onehealth:migrate"
 }
 
@@ -151,8 +211,9 @@ app() {
     write_env "$domain" "$app_pw"
     as_app "$PHP artisan key:generate --force"
   fi
-  as_app "$PHP artisan onehealth:db-provision --owner=$DB_OWNER --owner-host=localhost --database=$DB_NAME" \
+  as_app "$PHP artisan onehealth:db-provision --owner=$DB_OWNER --owner-host=$DB_HOST --database=$DB_NAME" \
     | sed "s/CHANGE_ME_APP_PASSWORD/$app_pw/g" | mariadb
+  mariadb -e "ALTER USER '$DB_APP'@'$DB_HOST' REQUIRE SSL"
 
   log "Schema"
   migrate

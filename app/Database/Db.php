@@ -141,16 +141,19 @@ final class Db
      */
     public static function connectPdo(string $host, int $port, string $database, string $user, string $password): PDO
     {
-        $pdo = new PDO(
-            sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $host, $port, $database),
-            $user, $password,
-            [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_EMULATE_PREPARES => false,
-                PDO::ATTR_STRINGIFY_FETCHES => false,
-                (PHP_VERSION_ID >= 80400 ? Mysql::ATTR_FOUND_ROWS : PDO::MYSQL_ATTR_FOUND_ROWS) => true,
-            ],
-        );
+        $options = [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_EMULATE_PREPARES => false,
+            PDO::ATTR_STRINGIFY_FETCHES => false,
+            (PHP_VERSION_ID >= 80400 ? Mysql::ATTR_FOUND_ROWS : PDO::MYSQL_ATTR_FOUND_ROWS) => true,
+        ];
+        // TLS with the same CA as the runtime connection (MYSQL_ATTR_SSL_CA).
+        $sslCa = PHP_VERSION_ID >= 80400 ? Mysql::ATTR_SSL_CA : PDO::MYSQL_ATTR_SSL_CA;
+        $ca = app()->bound('config') ? (config('database.connections.onehealth.options') ?? [])[$sslCa] ?? null : null;
+        if (is_string($ca) && $ca !== '') {
+            $options[$sslCa] = $ca;
+        }
+        $pdo = new PDO(sprintf('mysql:host=%s;port=%d;dbname=%s;charset=utf8mb4', $host, $port, $database), $user, $password, $options);
         self::configureSession($pdo);
 
         return $pdo;
