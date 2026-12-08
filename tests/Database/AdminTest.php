@@ -8,6 +8,7 @@ use App\Auth\AuthService;
 use App\Auth\Crypto;
 use App\Auth\Roles;
 use App\Database\Db;
+use App\Database\Jsonb;
 use App\Database\UserScope;
 use App\Support\AppError;
 use Illuminate\Http\Client\Request;
@@ -48,17 +49,16 @@ final class AdminTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        self::$database = new TestDatabase(55446, 'admin');
+        self::$database = new TestDatabase('admin');
         self::$database->install();
         self::$store = sys_get_temp_dir().'/onehealth-admin-'.bin2hex(random_bytes(6));
         self::$owner = self::$database->connect(self::$database->migratorUrl);
-        self::$owner->exec('SET ROLE onehealth_owner');
         foreach (['super_admin', 'admin', 'security_auditor', 'none'] as $role) {
             $id = self::$users[$role] = Crypto::uuid();
-            self::$owner->prepare('insert into auth.users (id, email) values (?, ?)')->execute([$id, "{$role}@example.test"]);
-            self::$owner->prepare('insert into public.profiles (id, email, full_name) values (?, ?, ?)')->execute([$id, "{$role}@example.test", ucfirst($role)]);
+            self::$owner->prepare('insert into auth_users (id, email) values (?, ?)')->execute([$id, "{$role}@example.test"]);
+            self::$owner->prepare('insert into profiles (id, email, full_name) values (?, ?, ?)')->execute([$id, "{$role}@example.test", ucfirst($role)]);
             if ($role !== 'none') {
-                self::$owner->prepare('insert into public.user_roles (user_id, role) values (?, ?)')->execute([$id, $role]);
+                self::$owner->prepare('insert into user_roles (user_id, role) values (?, ?)')->execute([$id, $role]);
             }
         }
     }
@@ -73,8 +73,7 @@ final class AdminTest extends TestCase
     {
         parent::setUp();
         config([
-            'database.connections.pgsql.url' => self::$database->appUrl,
-            'database.connections.pgsql.sslmode' => 'disable',
+            ...self::$database->config(),
             'onehealth.env.AUTH_SECRET' => str_pad('test-secret-', 48, 'x'),
             'onehealth.env.AUTH_BASE_URL' => self::ORIGIN,
             // Two-step sign-in has its own tests; here every role signs in with a password alone.
@@ -128,7 +127,7 @@ final class AdminTest extends TestCase
 
     private static function audit(string $eventType): array
     {
-        $statement = self::$owner->prepare('select actor_id, actor_email, details from public.audit_log where event_type = ? order by created_at desc limit 1');
+        $statement = self::$owner->prepare('select actor_id, actor_email, details from audit_log where event_type = ? order by created_at desc limit 1');
         $statement->execute([$eventType]);
         $row = $statement->fetch(PDO::FETCH_ASSOC);
 
@@ -272,7 +271,7 @@ final class AdminTest extends TestCase
 
         $this->assertSame(1, self::audit('dataset.upload')['details']['version_number']);
         $this->assertSame($result['versionId'], self::audit('dataset.validated')['details']['version_id']);
-        $this->assertSame(1, (int) self::$owner->query('select count(*) from public.uploaded_files')->fetchColumn());
+        $this->assertSame(1, (int) self::$owner->query('select count(*) from uploaded_files')->fetchColumn());
     }
 
     public function test_a_file_that_is_not_a_workbook_becomes_a_failed_version(): void
@@ -328,12 +327,12 @@ final class AdminTest extends TestCase
         ], $same);
 
         // Change the draft: one price, one test renamed, one hardware item removed.
-        $rows = self::$owner->query("select p.id, p.parameter_name, p.price_per_test, g.group_name from public.parameters p
-            left join public.parameter_groups g on g.id = p.parameter_group_id where p.dataset_version_id = '{$second}' and p.price_per_test is not null order by p.display_order limit 2")->fetchAll(PDO::FETCH_ASSOC);
-        self::$owner->exec("update public.parameters set price_per_test = price_per_test + 1.5 where id = '{$rows[0]['id']}'");
-        self::$owner->exec("update public.parameters set parameter_name = 'Renamed Test' where id = '{$rows[1]['id']}'");
-        $hardware = self::$owner->query("select id, hardware_name from public.hardware where dataset_version_id = '{$second}' order by display_order limit 1")->fetch(PDO::FETCH_ASSOC);
-        self::$owner->exec("delete from public.hardware where id = '{$hardware['id']}'");
+        $rows = self::$owner->query("select p.id, p.parameter_name, p.price_per_test, g.group_name from parameters p
+            left join parameter_groups g on g.id = p.parameter_group_id where p.dataset_version_id = '{$second}' and p.price_per_test is not null order by p.display_order limit 2")->fetchAll(PDO::FETCH_ASSOC);
+        self::$owner->exec("update parameters set price_per_test = price_per_test + 1.5 where id = '{$rows[0]['id']}'");
+        self::$owner->exec("update parameters set parameter_name = 'Renamed Test' where id = '{$rows[1]['id']}'");
+        $hardware = self::$owner->query("select id, hardware_name from hardware where dataset_version_id = '{$second}' order by display_order limit 1")->fetch(PDO::FETCH_ASSOC);
+        self::$owner->exec("delete from hardware where id = '{$hardware['id']}'");
 
         $diff = $this->fn('getVersionDetail', 'admin', ['id' => $second])->assertStatus(200)->json('diff');
         $key = fn (array $row, ?string $name = null) => ($row['group_name'] ?? '').' / '.($name ?? $row['parameter_name']);
@@ -411,12 +410,12 @@ final class AdminTest extends TestCase
         $this->fn('retryMakeDelivery', 'admin', $missing)->assertStatus(500)->assertExactJson(['message' => 'Submission not found']);
 
         $payload = '{"referenceId":"OH-2026-ABCD1234","estimate":{"internalTotal":1234.5,"publicLow":1000},"labs":[]}';
-        $statement = self::$owner->prepare("insert into public.calculator_submissions
-            (reference_id, calculator_session_id, idempotency_key, full_name, company, phone, email, calculation_version, internal_total, public_low, public_high, make_payload_snapshot)
-            values ('OH-2026-ABCD1234', ?, 'k1', 'Lead', 'Lab', '+971', 'lead@example.test', 'v1', 1234.5, 1000, 1500.25, ?::jsonb) returning id");
-        $session = self::$owner->query("insert into public.calculator_sessions (full_name, company, phone, email) values ('Lead', 'Lab', '+971', 'lead@example.test') returning id")->fetchColumn();
-        $statement->execute([$session, $payload]);
-        $id = $statement->fetchColumn();
+        $session = TestDatabase::insert(self::$owner, 'calculator_sessions', ['full_name' => 'Lead', 'company' => 'Lab', 'phone' => '+971', 'email' => 'lead@example.test']);
+        $id = TestDatabase::insert(self::$owner, 'calculator_submissions', [
+            'reference_id' => 'OH-2026-ABCD1234', 'calculator_session_id' => $session, 'idempotency_key' => 'k1', 'full_name' => 'Lead',
+            'company' => 'Lab', 'phone' => '+971', 'email' => 'lead@example.test', 'calculation_version' => 'v1', 'internal_total' => 1234.5,
+            'public_low' => 1000, 'public_high' => 1500.25, 'make_payload_snapshot' => Jsonb::normalize($payload),
+        ]);
 
         $response = $this->fn('listCalculatorSubmissions', 'security_auditor')->assertStatus(200);
         $this->assertSame([[
@@ -438,17 +437,17 @@ final class AdminTest extends TestCase
         Http::assertSent(fn (Request $request) => $request->url() === 'https://hook.example.test/abc'
             && $request->header('x-make-apikey') === ['make-secret']
             && json_decode($request->body(), true) == json_decode($payload, true));
-        $row = self::$owner->query("select make_delivery_status, make_http_status, make_attempt_count, make_response_summary, make_delivery_completed_at from public.calculator_submissions where id = '{$id}'")->fetch(PDO::FETCH_ASSOC);
+        $row = self::$owner->query("select make_delivery_status, make_http_status, make_attempt_count, make_response_summary, make_delivery_completed_at from calculator_submissions where id = '{$id}'")->fetch(PDO::FETCH_ASSOC);
         $this->assertSame(['sent', 200, 1], [$row['make_delivery_status'], $row['make_http_status'], $row['make_attempt_count']]);
         $this->assertEquals(['success' => true, 'executionId' => 'e1'], json_decode($row['make_response_summary'], true));
         $this->assertNotNull($row['make_delivery_completed_at']);
 
         $this->fn('retryMakeDelivery', 'admin', ['id' => $id])->assertStatus(200)->assertExactJson(['status' => 'failed', 'error' => 'Webhook responded with status 503']);
         $this->assertEquals(['referenceId' => 'OH-2026-ABCD1234', 'trigger' => 'manual_retry', 'httpStatus' => 503, 'error' => 'Webhook responded with status 503'], self::audit('make_delivery_failed')['details']);
-        $this->assertSame(2, (int) self::$owner->query("select make_attempt_count from public.calculator_submissions where id = '{$id}'")->fetchColumn());
+        $this->assertSame(2, (int) self::$owner->query("select make_attempt_count from calculator_submissions where id = '{$id}'")->fetchColumn());
 
         // A report link is only given for a generated report, and expires.
-        self::$owner->exec("update public.calculator_submissions set report_status = 'generated', report_storage_path = 'OH/x.pdf' where id = '{$id}'");
+        self::$owner->exec("update calculator_submissions set report_status = 'generated', report_storage_path = 'OH/x.pdf' where id = '{$id}'");
         $url = $this->fn('getSubmissionReportUrl', 'security_auditor', ['id' => $id, 'download' => true])->assertStatus(200)->json('url');
         $this->assertMatchesRegularExpression("#^/api/files/report/{$id}\\?exp=\\d+&dl=1&sig=[A-Za-z0-9_-]{43}$#", $url);
     }
@@ -472,7 +471,7 @@ final class AdminTest extends TestCase
         $this->assertSame(7, self::audit('ai_quota_settings_updated')['details']['visitor_per_minute']);
 
         // Usage and refusals of the day are summarised.
-        self::$owner->exec("insert into public.ai_global_usage (day, requests, reserved_tokens) values ((now() at time zone 'utc')::date, 5, ".(int) ($settings['global_tokens_per_day'] * 0.9).')');
+        self::$owner->exec('insert into ai_global_usage (day, requests, reserved_tokens) values (utc_date(), 5, '.(int) ($settings['global_tokens_per_day'] * 0.9).')');
         $usage = $this->fn('getAiQuotaOverview', 'admin')->assertStatus(200)->json('usage');
         $this->assertSame(90, $usage['tokenPct']);
         $this->assertContains($usage['alert'], ['warning', 'critical']);

@@ -1,35 +1,64 @@
 # Deploying to Cloudways
 
 The application is a standard Laravel app: PHP 8.3, Apache/Nginx with the web
-root at `public/`, and a PostgreSQL database reached over the network (Neon).
-Nothing has to be built on the server: the web pages are committed already
-built (`public/assets`, `resources/web/shell.html`).
+root at `public/`, and the server's own MariaDB database (Cloudways' default,
+10.11 on our server; MySQL 8.0 also works). Nothing has to be built on the
+server: the web pages are committed already built (`public/assets`,
+`resources/web/shell.html`).
 
 Steps marked **check** have not been tried on a Cloudways server yet.
 
-## 1. Database (Neon)
+## 1. Database (MariaDB on the Cloudways server)
 
-1. Create a Neon project (PostgreSQL 15 or newer) in a region close to the
-   Cloudways server. Note the connection string of the owner role.
-2. From any machine with this repository and PHP (the Cloudways server works):
+The database rules that PostgreSQL enforced with row-level security are now
+enforced with separate database roles, views and stored procedures
+(`docs/security/mysql-access-control.md`). That needs two logins and three
+roles instead of the single database user Cloudways creates for an
+application:
+
+| Login or role | Used by | Privileges |
+| --- | --- | --- |
+| Migration login (for example the Cloudways application user) | `php artisan onehealth:migrate` only | All privileges on the application database **with grant option** |
+| `onehealth_app` (runtime login) | The web application (`DATABASE_URL`) | Holds the three roles below, none active by default |
+| `onehealth_service`, `onehealth_authenticated`, `onehealth_auth` (roles) | Switched on per transaction by the application | Granted by the migrations |
+
+Roles and logins are server-wide, and a Cloudways application user cannot
+create them. **Check**: ask Cloudways support (live chat or ticket) to run a
+short SQL script as the database administrator once:
+
+1. On the server, print the script (replace the names with yours):
 
    ```sh
-   MIGRATION_DATABASE_URL='postgres://<owner>:<password>@<host>/<db>?sslmode=require' php artisan onehealth:migrate
-   psql "$MIGRATION_DATABASE_URL" -v login=onehealth_app -v password='<a new strong password>' \
-     -f database/sql/scripts/create-app-login.sql
+   php artisan onehealth:db-provision --owner=<cloudways db user> --owner-host=localhost --database=<cloudways db name>
    ```
 
-   The first command creates the schema, roles and row-level security exactly
-   as in the original application. The second creates the login the web
-   application uses; it has no privileges of its own.
-3. The web application's `DATABASE_URL` uses `onehealth_app`, never the owner.
-   Keep `MIGRATION_DATABASE_URL` out of the server's `.env`.
+   It is the same as `database/mysql/scripts/provision-mariadb.example.sql`
+   with your names. Replace `CHANGE_ME_APP_PASSWORD` with a new strong
+   password (`openssl rand -base64 32`) before sending it, or ask support to
+   set the password and tell you over a private channel. **Check** the host
+   part of the logins: Cloudways lists application users as `@'localhost'`
+   or `@'%'` (*Application → Access Details* shows the user; support can
+   confirm). Use the same host for `DB_APP_LOGIN_HOST`.
+2. After support confirms, apply the schema as the migration login:
+
+   ```sh
+   MIGRATION_DATABASE_URL='mysql://<cloudways db user>:<password>@127.0.0.1:3306/<cloudways db name>' php artisan onehealth:migrate
+   ```
+
+   This creates the tables, views and procedures and grants the roles their
+   privileges. Take a database backup first whenever you run it on a
+   database that holds data: MariaDB cannot roll back a half-applied schema
+   change.
+3. The web application's `DATABASE_URL` uses `onehealth_app`, never the
+   migration login. Keep `MIGRATION_DATABASE_URL` out of the server's `.env`.
+
+If several environments share one server (for example staging and
+production), give each its own `DB_ROLE_PREFIX` and runtime login name.
 
 ## 2. Cloudways application
 
 1. Create a **Laravel** application. In *Server → Settings & Packages* choose
-   PHP 8.3. **Check** that `php -m` lists `pdo_pgsql`; if it does not, ask
-   Cloudways support to enable it (the application cannot run without it).
+   PHP 8.3. `php -m` must list `pdo_mysql` (standard on Cloudways).
 2. *Application → Deployment via Git*: add the deploy key to the GitHub
    repository, branch `main`, deployment path empty (the repository root goes
    to `public_html`). The Laravel web root `public_html/public` is the default.
@@ -57,7 +86,8 @@ Steps marked **check** have not been tried on a Cloudways server yet.
 | Setting | Value |
 | --- | --- |
 | `APP_URL`, `PUBLIC_SITE_URL`, `ADMIN_SITE_URL` | The site address, for example `https://onehealthai.bdazzil.dev` |
-| `DATABASE_URL` | `postgres://onehealth_app:<password>@<neon host>/<db>`, with `DB_SSLMODE=require` |
+| `DATABASE_URL` | `mysql://onehealth_app:<password>@127.0.0.1:3306/<cloudways db name>` |
+| `DB_CONNECTION`, `DB_ROLE_PREFIX`, `DB_APP_LOGIN_HOST` | `mariadb`, `onehealth` (or the prefix used in step 1), and the login's host (`%` or `localhost`) |
 | `AUTH_SECRET` | 32+ random characters. Changing it later signs everyone out |
 | `AI_QUOTA_HASH_SECRET` | 32+ random characters |
 | `CRON_SECRET` | 32+ random characters |
@@ -102,6 +132,6 @@ Pull the new commit (*Deployment via Git → Pull*), then over SSH:
 
 ```sh
 composer install --no-dev --optimize-autoloader
-MIGRATION_DATABASE_URL=... php artisan onehealth:migrate   # only when database/sql/migrations changed
+MIGRATION_DATABASE_URL=... php artisan onehealth:migrate   # only when database/mysql/migrations changed; back up first
 php artisan config:cache && php artisan route:cache
 ```

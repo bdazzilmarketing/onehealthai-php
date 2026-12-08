@@ -31,30 +31,30 @@ final class SafeCatalog
         // Failed reads must never masquerade as an empty/partial published catalog.
         try {
             $loaded = $this->db->withServiceContext(function (Tx $tx) {
-                $versions = $tx->select("select id, workbook_type, version_number from public.dataset_versions where status = 'published'");
+                $versions = $tx->select("select id, workbook_type, version_number from dataset_versions where status = 'published'");
                 if ($versions === []) {
                     return null;
                 }
-                $ids = '{'.implode(',', array_column($versions, 'id')).'}';
+                $ids = array_column($versions, 'id');
 
                 return [
                     'versions' => $versions,
-                    'labs' => $tx->select('select id, name, dataset_version_id, display_order from public.laboratories
-                        where dataset_version_id = any(?::uuid[]) and active', [$ids]),
-                    'subLabs' => $tx->select('select id, name, laboratory_id, display_order from public.sub_labs
-                        where dataset_version_id = any(?::uuid[]) and active order by display_order', [$ids]),
-                    'groups' => $tx->select('select id, sub_lab_id, laboratory_id, group_name, display_order from public.parameter_groups
-                        where dataset_version_id = any(?::uuid[]) order by display_order', [$ids]),
-                    'categories' => $tx->select('select id, sub_lab_id, laboratory_id, category_name, display_order from public.hardware_categories
-                        where dataset_version_id = any(?::uuid[]) order by display_order', [$ids]),
+                    'labs' => $tx->select('select id, name, dataset_version_id, display_order from laboratories
+                        where dataset_version_id in (?) and active', [$ids]),
+                    'subLabs' => $tx->select('select id, name, laboratory_id, display_order from sub_labs
+                        where dataset_version_id in (?) and active order by display_order', [$ids]),
+                    'groups' => $tx->select('select id, sub_lab_id, laboratory_id, group_name, display_order from parameter_groups
+                        where dataset_version_id in (?) order by display_order', [$ids]),
+                    'categories' => $tx->select('select id, sub_lab_id, laboratory_id, category_name, display_order from hardware_categories
+                        where dataset_version_id in (?) order by display_order', [$ids]),
                     // NOTE: the per-test pricing column is deliberately omitted.
                     'parameters' => $tx->select('select id, sub_lab_id, laboratory_id, parameter_group_id, parameter_name, optional_notes, display_order
-                        from public.parameters
-                        where dataset_version_id = any(?::uuid[]) and active order by display_order', [$ids]),
+                        from parameters
+                        where dataset_version_id in (?) and active order by display_order', [$ids]),
                     // NOTE: the hardware pricing column is deliberately omitted.
                     'hardware' => $tx->select('select id, sub_lab_id, laboratory_id, parameter_group_id, hardware_category_id, hardware_name, display_order
-                        from public.hardware
-                        where dataset_version_id = any(?::uuid[]) and active order by display_order', [$ids]),
+                        from hardware
+                        where dataset_version_id in (?) and active order by display_order', [$ids]),
                 ];
             });
         } catch (\Throwable) {

@@ -73,7 +73,7 @@ final class SalesReports
     {
         $sets = implode(', ', array_map(fn (string $column) => "{$column} = ?", array_keys($fields)));
         $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
-            "update public.calculator_submissions set {$sets} where id = ?", [...array_values($fields), $id]));
+            "update calculator_submissions set {$sets} where id = ?", [...array_values($fields), $id]));
     }
 
     private function loadSubmission(string $id): array
@@ -84,7 +84,7 @@ final class SalesReports
                         internal_total, public_low, public_high, calculation_version, dataset_versions,
                         internal_calculation_snapshot, report_status, report_storage_path, report_version,
                         email_status, email_attempt_count
-                 from public.calculator_submissions where id = ?', [$id])) : null;
+                 from calculator_submissions where id = ?', [$id])) : null;
         } catch (\Throwable) {
             $row = null;
         }
@@ -158,7 +158,7 @@ final class SalesReports
     {
         try {
             $rows = $this->db->withServiceContext(fn (Tx $tx) => $tx->select(
-                'select email from public.sales_report_recipients where active order by created_at'));
+                'select email from sales_report_recipients where active order by created_at'));
         } catch (\Throwable) {
             throw new RuntimeException('Unable to load sales report recipients');
         }
@@ -214,7 +214,7 @@ final class SalesReports
         $status = $error !== null ? 'failed' : 'sent';
         try {
             $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
-                'update public.calculator_submissions set
+                'update calculator_submissions set
                     email_status = ?,
                     email_sent_at = ?,
                     email_error = ?,
@@ -277,7 +277,7 @@ final class SalesReports
     {
         try {
             return Db::isUuid($id) ? $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-                'select '.self::CLAIM_COLUMNS.' from public.calculator_submissions where id = ?', [$id])) : null;
+                'select '.self::CLAIM_COLUMNS.' from calculator_submissions where id = ?', [$id])) : null;
         } catch (\Throwable) {
             return null;
         }
@@ -302,17 +302,16 @@ final class SalesReports
         if (self::reportClaimable($state)) {
             // Compare-and-set claim: matches only if nobody claimed since we read the state.
             try {
-                $claimed = count($this->db->withServiceContext(fn (Tx $tx) => $tx->select(
-                    "update public.calculator_submissions set
+                $claimed = $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
+                    "update calculator_submissions set
                         report_status = 'generating',
                         report_auto_attempts = ?,
                         report_claimed_at = ?
                      where id = ?
                        and report_auto_attempts = ?
-                       ".($state['report_status'] ? 'and report_status = ?' : '').'
-                     returning id',
+                       ".($state['report_status'] ? 'and report_status = ?' : ''),
                     [(int) $state['report_auto_attempts'] + 1, Js::isoNow(), $submissionId, (int) $state['report_auto_attempts'],
-                        ...($state['report_status'] ? [$state['report_status']] : [])]))) === 1;
+                        ...($state['report_status'] ? [$state['report_status']] : [])])) === 1;
             } catch (\Throwable) {
                 $claimed = false;
             }
@@ -333,14 +332,13 @@ final class SalesReports
             return ['skipped' => $report === null, 'report' => $report, 'email' => null];
         }
         try {
-            $emailClaim = count($this->db->withServiceContext(fn (Tx $tx) => $tx->select(
-                "update public.calculator_submissions set
+            $emailClaim = $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
+                "update calculator_submissions set
                     email_status = 'sending', email_claimed_at = ?
                  where id = ?
                    and email_status = ?
-                   and email_attempt_count = ?
-                 returning id",
-                [Js::isoNow(), $submissionId, $state['email_status'] ?? '', (int) $state['email_attempt_count']]))) === 1;
+                   and email_attempt_count = ?",
+                [Js::isoNow(), $submissionId, $state['email_status'] ?? '', (int) $state['email_attempt_count']])) === 1;
         } catch (\Throwable) {
             $emailClaim = false;
         }
@@ -365,7 +363,7 @@ final class SalesReports
         try {
             $data = $this->db->withServiceContext(fn (Tx $tx) => $tx->select(
                 'select id, '.self::CLAIM_COLUMNS."
-                 from public.calculator_submissions
+                 from calculator_submissions
                  where created_at >= ?
                    and (report_status in ('pending', 'generating', 'failed') or email_status in ('pending', 'sending', 'failed'))
                  limit 25",

@@ -15,18 +15,18 @@ final class Roles
 {
     public static function isSuperAdmin(UserScope $db, string $userId): bool
     {
-        return self::check($db, 'select public.is_super_admin(?) as v', $userId);
+        return self::check($db, 'is_super_admin', [$userId]);
     }
 
     public static function isUserAdmin(UserScope $db, string $userId): bool
     {
-        return self::check($db, "select public.has_role(?, 'admin'::public.app_role) as v", $userId)
+        return self::check($db, 'has_role', [$userId, 'admin'])
             || self::isSuperAdmin($db, $userId);
     }
 
     public static function isSecurityAuditor(UserScope $db, string $userId): bool
     {
-        return self::check($db, 'select public.is_security_auditor(?) as v', $userId);
+        return self::check($db, 'is_security_auditor', [$userId]);
     }
 
     public static function requireAdmin(UserScope $db, string $userId): void
@@ -65,10 +65,10 @@ final class Roles
         }
     }
 
-    private static function check(UserScope $db, string $sql, string $userId): bool
+    private static function check(UserScope $db, string $procedure, array $params): bool
     {
         try {
-            return (bool) $db->run(fn (Tx $tx) => $tx->value($sql, [$userId]));
+            return (bool) ($db->run(fn (Tx $tx) => $tx->call($procedure, $params))[0]['v'] ?? false);
         } catch (\Throwable) {
             throw new AppError('Unable to verify administrator role');
         }

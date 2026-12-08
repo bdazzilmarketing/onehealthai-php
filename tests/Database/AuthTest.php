@@ -9,7 +9,6 @@ use App\Auth\Crypto;
 use App\Auth\Identity;
 use App\Auth\PasswordHasher;
 use App\Auth\UnauthorizedException;
-use App\Database\Db;
 use App\Mail\TemplateMailer;
 use App\Support\Audit;
 use PDO;
@@ -59,12 +58,12 @@ final class AuthTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        self::$database = new TestDatabase(55443, 'auth');
+        self::$database = new TestDatabase('auth');
         self::$database->install();
         $secret = str_pad('test-secret-', 48, 'x');
         $env = ['AUTH_SECRET' => $secret, 'AUTH_BASE_URL' => self::ORIGIN, 'ADMIN_SITE_URL' => self::ORIGIN];
         $pdo = self::$database->connect(self::$database->appUrl);
-        $db = new Db(fn () => $pdo);
+        $db = self::$database->db($pdo);
         self::$auth = new AuthService($db, AuthConfig::fromEnv($env));
         self::$identity = new Identity($db, self::$auth);
         $mailer = new class implements TemplateMailer
@@ -80,7 +79,7 @@ final class AuthTest extends TestCase
 
         [self::$superAdmin, self::$otherSuper, self::$importedAdmin, self::$auditor] = [Crypto::uuid(), Crypto::uuid(), Crypto::uuid(), Crypto::uuid()];
         $owner = self::owner();
-        $owner->exec('BEGIN; SET LOCAL ROLE onehealth_owner');
+        $owner->exec('BEGIN');
         // As the data import will do: same UUIDs, roles and profiles, no password hashes.
         foreach ([
             [self::$superAdmin, 'super@example.test', 'super_admin'],
@@ -88,9 +87,9 @@ final class AuthTest extends TestCase
             [self::$importedAdmin, 'imported@example.test', 'admin'],
             [self::$auditor, 'auditor@example.test', 'security_auditor'],
         ] as [$id, $email, $role]) {
-            $owner->prepare('insert into auth.users (id, email) values (?, ?)')->execute([$id, $email]);
-            $owner->prepare('insert into public.profiles (id, email) values (?, ?)')->execute([$id, $email]);
-            $owner->prepare('insert into public.user_roles (user_id, role) values (?, ?)')->execute([$id, $role]);
+            $owner->prepare('insert into auth_users (id, email) values (?, ?)')->execute([$id, $email]);
+            $owner->prepare('insert into profiles (id, email) values (?, ?)')->execute([$id, $email]);
+            $owner->prepare('insert into user_roles (user_id, role) values (?, ?)')->execute([$id, $role]);
         }
         $owner->exec('COMMIT');
     }
@@ -227,7 +226,7 @@ final class AuthTest extends TestCase
         $this->assertSame(self::ORIGIN.'/admin-activate', "{$url['scheme']}://{$url['host']}{$url['path']}");
 
         // The token is stored hashed, never in the clear.
-        $stored = self::owner()->query('select identifier, value from auth.verifications')->fetchAll(PDO::FETCH_ASSOC);
+        $stored = self::owner()->query('select identifier, value from auth_verifications')->fetchAll(PDO::FETCH_ASSOC);
         $this->assertSame([], array_filter($stored, fn ($row) => str_contains($row['identifier'], $token)));
         $this->assertNotSame([], array_filter($stored, fn ($row) => $row['value'] === self::$importedAdmin));
 
@@ -238,8 +237,8 @@ final class AuthTest extends TestCase
         $this->assertSame(400, $again['status']);
         $this->assertSame('INVALID_TOKEN', $again['json']['code']);
 
-        $verified = self::owner()->query("select email_verified from auth.users where id = '".self::$importedAdmin."'")->fetchColumn();
-        $this->assertTrue($verified);
+        $verified = self::owner()->query("select email_verified from auth_users where id = '".self::$importedAdmin."'")->fetchColumn();
+        $this->assertSame(1, $verified);
         $this->assertTrue($this->find('id', self::$importedAdmin)['activated']);
 
         $jar = [];
@@ -297,7 +296,7 @@ final class AuthTest extends TestCase
         $jar = [];
         $this->call('POST', '/sign-in/email', ['email' => 'auditor@example.test', 'password' => 'Auditor-Password-1'], $jar);
         self::$pinned = false;
-        $rows = self::owner()->query("select ip_address from auth.sessions where user_id = '".self::$auditor."'")->fetchAll(PDO::FETCH_COLUMN);
+        $rows = self::owner()->query("select ip_address from auth_sessions where user_id = '".self::$auditor."'")->fetchAll(PDO::FETCH_COLUMN);
         $this->assertNotSame([], $rows);
         $this->assertContains('', $rows);
     }
@@ -329,12 +328,11 @@ final class AuthTest extends TestCase
         $this->assertFalse(Identity::requiresMfaSetup($this->identityFor($jar)));
 
         // The secret is stored encrypted and is not readable by the server's service role.
-        $stored = self::owner()->query('select secret, backup_codes from auth.two_factors')->fetch(PDO::FETCH_ASSOC);
+        $stored = self::owner()->query('select secret, backup_codes from auth_two_factors')->fetch(PDO::FETCH_ASSOC);
         $this->assertMatchesRegularExpression('/^[0-9a-f]+$/', $stored['secret']);
         $this->assertStringNotContainsString(self::$backupCodes[0], $stored['backup_codes']);
-        $service = self::$database->connect(self::$database->appUrl);
-        $service->exec('BEGIN; SET LOCAL ROLE onehealth_service');
-        $this->assertThrows('/permission denied/', fn () => $service->query('select secret from auth.two_factors'));
+        $service = self::$database->asRole('service');
+        $this->assertThrows('/denied/', fn () => $service->query('select secret from auth_two_factors'));
     }
 
     #[Depends('test_holds_an_admin_without_an_authenticator_at_the_setup_step')]
@@ -366,7 +364,7 @@ final class AuthTest extends TestCase
         }
         $this->assertSame([401, 401, 401, 401, 401, 400], $statuses);
         $this->assertSame(401, $this->call('POST', '/two-factor/verify-totp', ['code' => $this->totp(self::$totpSecret)], $jar)['status']);
-        self::owner()->exec('BEGIN; SET LOCAL ROLE onehealth_owner; update auth.two_factors set failed_verification_count = 0, locked_until = null; COMMIT');
+        self::owner()->exec('update auth_two_factors set failed_verification_count = 0, locked_until = null');
     }
 
     #[Depends('test_abandons_a_challenge_after_five_wrong_codes')]
@@ -466,13 +464,13 @@ final class AuthTest extends TestCase
         $this->assertMatchesRegularExpression('/^[0-9a-f]{32}:[0-9a-f]{128}$/', $legacy);
         $id = $this->find('email', 'temp@example.test')['id'];
         $owner = self::owner();
-        $owner->exec('BEGIN; SET LOCAL ROLE onehealth_owner');
-        $owner->prepare('update auth.accounts set password = ? where user_id = ?')->execute([$legacy, $id]);
+        $owner->exec('BEGIN');
+        $owner->prepare('update auth_accounts set password = ? where user_id = ?')->execute([$legacy, $id]);
         $owner->exec('COMMIT');
 
         $this->assertSame(401, $this->call('POST', '/sign-in/email', ['email' => 'temp@example.test', 'password' => 'Legacy-Password-2'])['status']);
         $this->assertSame(200, $this->call('POST', '/sign-in/email', ['email' => 'temp@example.test', 'password' => 'Legacy-Password-1'])['status']);
-        $stored = self::owner()->query("select password from auth.accounts where user_id = '{$id}'")->fetchColumn();
+        $stored = self::owner()->query("select password from auth_accounts where user_id = '{$id}'")->fetchColumn();
         $this->assertStringStartsWith('$argon2id$', $stored);
         $this->assertSame(200, $this->call('POST', '/sign-in/email', ['email' => 'temp@example.test', 'password' => 'Legacy-Password-1'])['status']);
     }
@@ -523,21 +521,17 @@ final class AuthTest extends TestCase
     public function test_auth_role_cannot_read_application_data_or_create_accounts(): void
     {
         $asAuth = function (string $sql) {
-            $pdo = self::$database->connect(self::$database->appUrl);
-            $pdo->exec('BEGIN; SET LOCAL ROLE onehealth_auth');
-
-            return $pdo->query($sql);
+            return self::$database->asRole('auth')->query($sql);
         };
-        $this->assertThrows('/permission denied/', fn () => $asAuth('select * from public.user_roles'));
-        $this->assertThrows('/permission denied/', fn () => $asAuth('select * from public.calculator_submissions'));
-        $this->assertThrows('/permission denied/', fn () => $asAuth("insert into auth.users (id, email) values ('".Crypto::uuid()."', 'x@example.test')"));
-        $this->assertThrows('/permission denied/', fn () => $asAuth("update auth.users set disabled_at = null where id = '".self::$auditor."'"));
+        $this->assertThrows('/denied/', fn () => $asAuth('select * from user_roles'));
+        $this->assertThrows('/denied/', fn () => $asAuth('select * from calculator_submissions'));
+        $this->assertThrows('/denied/', fn () => $asAuth("insert into auth_users (id, email) values ('".Crypto::uuid()."', 'x@example.test')"));
+        $this->assertThrows('/denied/', fn () => $asAuth("update auth_users set disabled_at = null where id = '".self::$auditor."'"));
     }
 
     public function test_auth_tables_are_not_available_to_signed_in_staff(): void
     {
-        $pdo = self::$database->connect(self::$database->appUrl);
-        $pdo->exec('BEGIN; SET LOCAL ROLE onehealth_authenticated');
-        $this->assertThrows('/permission denied/', fn () => $pdo->query('select * from auth.sessions'));
+        $pdo = self::$database->asRole('authenticated');
+        $this->assertThrows('/denied/', fn () => $pdo->query('select * from auth_sessions'));
     }
 }

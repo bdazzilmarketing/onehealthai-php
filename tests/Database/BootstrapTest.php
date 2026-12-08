@@ -17,10 +17,9 @@ final class BootstrapTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        self::$database = new TestDatabase(55449, 'bootstrap');
+        self::$database = new TestDatabase('bootstrap');
         self::$database->install();
         self::$owner = self::$database->connect(self::$database->migratorUrl);
-        self::$owner->exec('SET ROLE onehealth_owner');
     }
 
     public static function tearDownAfterClass(): void
@@ -32,8 +31,7 @@ final class BootstrapTest extends TestCase
     {
         parent::setUp();
         config([
-            'database.connections.pgsql.url' => self::$database->appUrl,
-            'database.connections.pgsql.sslmode' => 'disable',
+            ...self::$database->config(),
             'onehealth.env.AUTH_SECRET' => str_pad('test-secret-', 48, 'x'),
             'onehealth.env.ADMIN_SITE_URL' => 'https://admin.onehealth.test/',
         ]);
@@ -55,9 +53,9 @@ final class BootstrapTest extends TestCase
         [$code, $output] = $this->run_(['email' => 'First@Example.test', '--create' => true]);
         $this->assertSame(0, $code, $output);
         $this->assertMatchesRegularExpression('#^Activation link for first@example\.test \(valid 72 hours, single use\):\nhttps://admin\.onehealth\.test/admin-activate\?token=[A-Za-z0-9_-]{43}\n$#', $output);
-        $user = self::$owner->query("select u.id, r.role from auth.users u join public.user_roles r on r.user_id = u.id where u.email = 'first@example.test'")->fetch(PDO::FETCH_ASSOC);
+        $user = self::$owner->query("select u.id, r.role from auth_users u join user_roles r on r.user_id = u.id where u.email = 'first@example.test'")->fetch(PDO::FETCH_ASSOC);
         $this->assertSame('super_admin', $user['role']);
-        $audit = self::$owner->query("select details from public.audit_log where event_type = 'admin_user.bootstrap_link' order by created_at desc limit 1")->fetchColumn();
+        $audit = self::$owner->query("select details from audit_log where event_type = 'admin_user.bootstrap_link' order by created_at desc limit 1")->fetchColumn();
         $this->assertEquals(['target_user' => $user['id'], 'email' => 'first@example.test', 'created' => true], json_decode($audit, true));
 
         // A second Super Admin is never created this way; a new link for the existing one is fine.
@@ -71,6 +69,6 @@ final class BootstrapTest extends TestCase
         $this->assertSame(200, $response->status);
         [$code, $output] = $this->run_(['email' => 'first@example.test']);
         $this->assertSame([1, true], [$code, str_contains($output, 'A Super Admin can already sign in.')]);
-        $this->assertSame(1, (int) self::$owner->query('select count(*) from auth.users')->fetchColumn());
+        $this->assertSame(1, (int) self::$owner->query('select count(*) from auth_users')->fetchColumn());
     }
 }

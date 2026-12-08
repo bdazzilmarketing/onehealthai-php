@@ -37,24 +37,24 @@ class BootstrapSuperAdmin extends Command
 
         $state = $db->withServiceContext(function (Tx $tx) use ($email) {
             $active = $tx->first(
-                "select 1 from public.user_roles r join auth.accounts a on a.user_id = r.user_id
-                 join auth.users u on u.id = r.user_id
+                "select 1 from user_roles r join auth_accounts a on a.user_id = r.user_id
+                 join auth_users u on u.id = r.user_id
                  where r.role = 'super_admin' and a.provider_id = 'credential' and u.disabled_at is null limit 1");
             if ($active !== null) {
                 return ['error' => 'A Super Admin can already sign in. Use User Management → Resend invitation instead.'];
             }
             $user = $tx->first(
                 "select u.id, u.disabled_at,
-                        exists (select 1 from public.user_roles r where r.user_id = u.id and r.role = 'super_admin') as is_super
-                 from auth.users u where u.email = ?", [$email]);
+                        exists (select 1 from user_roles r where r.user_id = u.id and r.role = 'super_admin') as is_super
+                 from auth_users u where u.email = ?", [$email]);
             if ($user === null && $this->option('create')) {
-                if ($tx->first("select 1 from public.user_roles where role = 'super_admin' limit 1") !== null) {
+                if ($tx->first("select 1 from user_roles where role = 'super_admin' limit 1") !== null) {
                     return ['error' => 'A Super Admin account already exists. Run the command with its email address.'];
                 }
                 $id = Crypto::uuid();
-                $tx->execute('insert into auth.users (id, email) values (?, ?)', [$id, $email]);
-                $tx->execute('insert into public.profiles (id, email) values (?, ?)', [$id, $email]);
-                $tx->execute("insert into public.user_roles (user_id, role) values (?, 'super_admin')", [$id]);
+                $tx->execute('insert into auth_users (id, email) values (?, ?)', [$id, $email]);
+                $tx->execute('insert into profiles (id, email) values (?, ?)', [$id, $email]);
+                $tx->execute("insert into user_roles (user_id, role) values (?, 'super_admin')", [$id]);
 
                 return ['id' => $id, 'created' => true];
             }

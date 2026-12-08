@@ -41,18 +41,16 @@ final class AdminUsers
     {
         $rows = $this->db->withServiceContext(fn (Tx $tx) => $tx->select(
             "select u.id, u.email, u.disabled_at, u.created_at, p.last_login_at,
-                    exists (select 1 from auth.accounts a
+                    exists (select 1 from auth_accounts a
                             where a.user_id = u.id and a.provider_id = 'credential') as activated,
-                    coalesce(array_to_json(array_agg(r.role::text) filter (where r.role is not null)), '[]')::text as roles
-             from auth.users u
-             left join public.profiles p on p.id = u.id
-             left join public.user_roles r on r.user_id = u.id
-             group by u.id, p.last_login_at
+                    (select group_concat(r.role) from user_roles r where r.user_id = u.id) as roles
+             from auth_users u
+             left join profiles p on p.id = u.id
              order by u.created_at",
         ));
 
         return array_map(function (array $row) {
-            $owned = json_decode($row['roles'], true);
+            $owned = $row['roles'] === null ? [] : explode(',', $row['roles']);
             $role = 'none';
             foreach (['super_admin', 'admin', 'security_auditor'] as $candidate) {
                 if (in_array($candidate, $owned, true)) {
@@ -160,12 +158,12 @@ final class AdminUsers
         $userId = Crypto::uuid();
         try {
             $this->db->withServiceContext(function (Tx $tx) use ($email, $userId, $role) {
-                if ($tx->first('select 1 from auth.users where email = ?', [$email]) !== null) {
+                if ($tx->first('select 1 from auth_users where email = ?', [$email]) !== null) {
                     throw new AppError('An account with this email already exists');
                 }
-                $tx->execute('insert into auth.users (id, email) values (?, ?)', [$userId, $email]);
-                $tx->execute('insert into public.profiles (id, email) values (?, ?)', [$userId, $email]);
-                $tx->execute('insert into public.user_roles (user_id, role) values (?, ?)', [$userId, $role]);
+                $tx->execute('insert into auth_users (id, email) values (?, ?)', [$userId, $email]);
+                $tx->execute('insert into profiles (id, email) values (?, ?)', [$userId, $email]);
+                $tx->execute('insert into user_roles (user_id, role) values (?, ?)', [$userId, $role]);
             });
         } catch (\Throwable $error) {
             throw new AppError($error->getMessage() === 'An account with this email already exists' ? $error->getMessage() : 'Unable to create the administrator');
@@ -173,7 +171,7 @@ final class AdminUsers
 
         $undo = function () use ($userId) {
             try {
-                $this->db->withServiceContext(fn (Tx $tx) => $tx->execute('delete from auth.users where id = ?', [$userId]));
+                $this->db->withServiceContext(fn (Tx $tx) => $tx->call('delete_auth_user', [$userId]));
             } catch (\Throwable) {
             }
         };
@@ -197,7 +195,7 @@ final class AdminUsers
     }
 
     /**
-     * Disabling sets auth.users.disabled_at and ends every session of the
+     * Disabling sets auth_users.disabled_at and ends every session of the
      * account at once; passwords and MFA are never touched.
      *
      * @return array{ok: true}
@@ -222,14 +220,14 @@ final class AdminUsers
         $status = $enabled ? 'active' : 'disabled';
         try {
             $updated = $this->db->withServiceContext(function (Tx $tx) use ($enabled, $targetUserId, $status) {
-                $rows = $tx->execute('update auth.users set disabled_at = '.($enabled ? 'null' : 'now()').', updated_at = now() where id = ?', [$targetUserId]);
+                $rows = $tx->execute('update auth_users set disabled_at = '.($enabled ? 'null' : 'now(6)').', updated_at = now(6) where id = ?', [$targetUserId]);
                 if ($rows !== 1) {
                     return false;
                 }
                 if (! $enabled) {
-                    $tx->execute('delete from auth.sessions where user_id = ?', [$targetUserId]);
+                    $tx->execute('delete from auth_sessions where user_id = ?', [$targetUserId]);
                 }
-                $tx->execute('insert into public.profiles (id, status) values (?, ?) on conflict (id) do update set status = excluded.status', [$targetUserId, $status]);
+                $tx->execute('insert into profiles (id, status) values (?, ?) on duplicate key update status = values(status)', [$targetUserId, $status]);
 
                 return true;
             });
@@ -253,8 +251,8 @@ final class AdminUsers
     public function recordLogin(string $userId, ?string $email): array
     {
         $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
-            'insert into public.profiles (id, email, last_login_at) values (?, ?, now())
-             on conflict (id) do update set email = excluded.email, last_login_at = excluded.last_login_at',
+            'insert into profiles (id, email, last_login_at) values (?, ?, now(6))
+             on duplicate key update email = values(email), last_login_at = values(last_login_at)',
             [$userId, $email],
         ));
         $this->audit->record('auth.login', $userId, $email);
@@ -266,10 +264,10 @@ final class AdminUsers
     private function assertAccountEmailRateLimit(string $actorId, string $targetId): void
     {
         $counts = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-            "select count(*) filter (where details->>'target_user' = ?)::int as target_count,
-                    count(*) filter (where actor_id = ?)::int as actor_count
-             from public.audit_log
-             where event_type in (?, ?) and created_at >= now() - interval '1 hour'",
+            "select cast(coalesce(sum(json_unquote(json_extract(details, '$.target_user')) = ?), 0) as signed) as target_count,
+                    cast(coalesce(sum(actor_id = ?), 0) as signed) as actor_count
+             from audit_log
+             where event_type in (?, ?) and created_at >= now(6) - interval 1 hour",
             [$targetId, $actorId, ...self::ACCOUNT_EMAIL_EVENTS],
         ));
         if (($counts['target_count'] ?? 0) >= self::PER_TARGET_PER_HOUR) {

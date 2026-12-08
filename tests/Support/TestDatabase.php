@@ -2,14 +2,23 @@
 
 namespace Tests\Support;
 
+use App\Auth\Crypto;
+use App\Database\Db;
+use App\Database\DbRoles;
+use App\Database\Provisioning;
 use App\Database\SqlMigrator;
 use PDO;
-use RuntimeException;
 
 /**
- * Throwaway PostgreSQL for tests (port of src/lib/test-support/postgres.ts):
- * initdb on PATH, the SQL migrations applied as a non-superuser CREATEROLE
- * login (as on Neon), and the runtime login created with the real script.
+ * Throwaway database for tests on a running MariaDB (or MySQL) server: a new
+ * database, its own roles, migration login and runtime login (provisioned
+ * with the real App\Database\Provisioning statements), the migrations applied
+ * as the migration login, which is not an administrator. stop() drops all of
+ * it.
+ *
+ * Server: ONEHEALTH_TEST_DB_URL, an administrator URL without a database,
+ * default mysql://root:root@127.0.0.1:3309 (for example
+ * `docker run -d -p 127.0.0.1:3309:3306 -e MARIADB_ROOT_PASSWORD=root mariadb:10.11`).
  */
 final class TestDatabase
 {
@@ -19,48 +28,49 @@ final class TestDatabase
 
     public string $appLogin;
 
-    private string $dir;
+    public string $migratorLogin;
+
+    public string $database;
+
+    public DbRoles $roles;
+
+    private PDO $admin;
 
     private bool $started = false;
 
-    public function __construct(private readonly int $port, string $suffix)
+    public function __construct(string $suffix)
     {
-        $bin = getenv('ONEHEALTH_PG_BIN') ?: '/usr/lib/postgresql/16/bin';
-        if (is_dir($bin)) {
-            putenv('PATH='.$bin.':'.getenv('PATH'));
-        }
-        $this->dir = sys_get_temp_dir()."/onehealth-{$suffix}-".getmypid().'-'.bin2hex(random_bytes(3));
-        mkdir($this->dir, 0777, true);
-        chmod($this->dir, 0777);
-        $database = "onehealth_{$suffix}";
-        $migrator = "onehealth_migrator_{$suffix}";
-        $this->appLogin = "onehealth_app_{$suffix}";
+        $root = parse_url(getenv('ONEHEALTH_TEST_DB_URL') ?: 'mysql://root:root@127.0.0.1:3309');
+        $host = $root['host'];
+        $port = (int) ($root['port'] ?? 3306);
+        $this->admin = new PDO("mysql:host={$host};port={$port}", urldecode($root['user'] ?? 'root'), urldecode($root['pass'] ?? ''), [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 
-        $this->run('initdb', ['-D', "{$this->dir}/data", '-A', 'trust', '-U', 'db_admin', '--no-locale']);
-        $this->run('pg_ctl', ['-D', "{$this->dir}/data", '-l', "{$this->dir}/server.log", '-o', "-k {$this->dir} -p {$this->port} -h 127.0.0.1", '-w', 'start']);
+        $prefix = 'oht_'.substr(preg_replace('/[^a-z0-9]/', '', strtolower($suffix)), 0, 7).'_'.bin2hex(random_bytes(3));
+        $this->database = $prefix;
+        $this->migratorLogin = "{$prefix}_own";
+        $this->appLogin = "{$prefix}_app";
+        $this->roles = new DbRoles($prefix, $this->appLogin, '%');
+
         $this->started = true;
+        $this->admin->exec("CREATE DATABASE `{$this->database}`");
+        $this->admin->exec("CREATE USER '{$this->migratorLogin}'@'%' IDENTIFIED BY 'migrator'");
+        foreach (Provisioning::statements(Db::isMariaDb($this->admin), $this->database, $this->roles, $this->migratorLogin, '%', 'app') as $statement) {
+            $this->admin->exec($statement);
+        }
 
-        $admin = new PDO("pgsql:host=127.0.0.1;port={$this->port};dbname=postgres", 'db_admin', '', [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-        $admin->exec("CREATE ROLE {$migrator} LOGIN CREATEROLE BYPASSRLS PASSWORD 'migrator'");
-        $admin->exec("CREATE DATABASE {$database} OWNER {$migrator}");
-        $admin = null;
-
-        $this->migratorUrl = "postgres://{$migrator}:migrator@127.0.0.1:{$this->port}/{$database}";
-        $this->appUrl = "postgres://{$this->appLogin}:app@127.0.0.1:{$this->port}/{$database}";
+        $this->migratorUrl = "mysql://{$this->migratorLogin}:migrator@{$host}:{$port}/{$this->database}";
+        $this->appUrl = "mysql://{$this->appLogin}:app@{$host}:{$port}/{$this->database}";
     }
 
     public static function migrationsDir(): string
     {
-        return dirname(__DIR__, 2).'/database/sql/migrations';
+        return dirname(__DIR__, 2).'/database/mysql/migrations';
     }
 
-    /** Applies the migrations and creates the runtime login. */
+    /** Applies the migrations as the migration login. */
     public function install(): array
     {
-        $result = SqlMigrator::migrate($this->connect($this->migratorUrl), self::migrationsDir());
-        $this->psql(dirname(__DIR__, 2).'/database/sql/scripts/create-app-login.sql', ['login' => $this->appLogin, 'password' => 'app']);
-
-        return $result;
+        return SqlMigrator::migrate($this->connect($this->migratorUrl), self::migrationsDir(), $this->roles);
     }
 
     public function connect(string $url): PDO
@@ -68,48 +78,84 @@ final class TestDatabase
         return SqlMigrator::connect($url);
     }
 
-    public function psql(string $file, array $vars): string
+    /** Db on a fresh runtime-login connection (or the given one). */
+    public function db(?PDO $pdo = null): Db
     {
-        $args = [$this->migratorUrl, '-q', '-X', '-f', $file];
-        foreach ($vars as $key => $value) {
-            array_push($args, '-v', "{$key}={$value}");
-        }
+        $pdo ??= $this->connect($this->appUrl);
 
-        return $this->exec('psql', $args);
+        return new Db(fn () => $pdo, $this->roles);
+    }
+
+    /**
+     * Inserts one row as the given connection (usually the migration login)
+     * and answers its id, as INSERT ... RETURNING id did: generates the id
+     * when the row has none, fills the hidden sub_lab_key of parameter_groups,
+     * and takes PostgreSQL's 't'/'f' for booleans.
+     */
+    public static function insert(PDO $pdo, string $table, array $row): string
+    {
+        if (! in_array($table, ['settings', 'ai_global_usage', 'ai_rate_buckets', 'email_deliveries', 'auth_rate_limits', 'ai_quota_settings'], true) && ! array_key_exists('id', $row)) {
+            $row = ['id' => Crypto::uuid()] + $row;
+        }
+        if ($table === 'parameter_groups') {
+            $row['sub_lab_key'] = $row['sub_lab_id'] ?? '00000000-0000-0000-0000-000000000000';
+        }
+        $row = array_map(fn ($value) => match ($value) {
+            't', true => 1,
+            'f', false => 0,
+            default => $value,
+        }, $row);
+        $columns = implode(', ', array_map(fn (string $name) => "`{$name}`", array_keys($row)));
+        $marks = implode(', ', array_fill(0, count($row), '?'));
+        $pdo->prepare("insert into `{$table}` ({$columns}) values ({$marks})")->execute(array_values($row));
+
+        return (string) ($row['id'] ?? $row['key'] ?? '');
+    }
+
+    /** SHOW GRANTS for a role or login, read as the server administrator. */
+    public function grants(string $grantee): array
+    {
+        return $this->admin->query("show grants for {$grantee}")->fetchAll(PDO::FETCH_COLUMN);
+    }
+
+    /** A runtime-login connection with one runtime role active ('service', 'authenticated' or 'auth'), as Db would set it. */
+    public function asRole(string $role): PDO
+    {
+        $pdo = $this->connect($this->appUrl);
+        $pdo->exec('SET ROLE `'.$this->roles->{$role}.'`');
+
+        return $pdo;
+    }
+
+    /** Laravel configuration that points the application at this database. */
+    public function config(): array
+    {
+        return [
+            'database.connections.onehealth.url' => $this->appUrl,
+            'onehealth.env.DB_ROLE_PREFIX' => $this->database,
+        ];
     }
 
     public function stop(): void
     {
-        if ($this->started) {
-            try {
-                $this->run('pg_ctl', ['-D', "{$this->dir}/data", '-m', 'immediate', '-w', 'stop']);
-            } catch (RuntimeException) {
-            }
-            $this->started = false;
+        if (! $this->started) {
+            return;
         }
-        // The cluster's files belong to the postgres user; the directory to us.
-        $this->exec('rm', ['-rf', "{$this->dir}/data", "{$this->dir}/server.log"], asPostgresUser: true);
-        exec('rm -rf '.escapeshellarg($this->dir));
+        $this->started = false;
+        $this->admin->exec("DROP DATABASE IF EXISTS `{$this->database}`");
+        foreach (["'{$this->migratorLogin}'@'%'", $this->roles->quotedLogin()] as $user) {
+            $this->admin->exec("DROP USER IF EXISTS {$user}");
+        }
+        foreach ([$this->roles->service, $this->roles->authenticated, $this->roles->auth] as $role) {
+            $this->admin->exec("DROP ROLE IF EXISTS `{$role}`");
+        }
     }
 
-    /** initdb and pg_ctl refuse to run as root. */
-    private function run(string $command, array $args): string
+    public function __destruct()
     {
-        return $this->exec($command, $args, asPostgresUser: true);
-    }
-
-    private function exec(string $command, array $args, bool $asPostgresUser = false): string
-    {
-        if ($asPostgresUser && function_exists('posix_getuid') && posix_getuid() === 0) {
-            $args = ['--reuid=1000', '--regid=1000', '--clear-groups', '--', $command, ...$args];
-            $command = 'setpriv';
+        try {
+            $this->stop();
+        } catch (\Throwable) {
         }
-        $line = implode(' ', array_map('escapeshellarg', [$command, ...$args])).' 2>&1';
-        exec($line, $output, $status);
-        if ($status !== 0) {
-            throw new RuntimeException("{$command} failed: ".implode("\n", $output));
-        }
-
-        return implode("\n", $output);
     }
 }

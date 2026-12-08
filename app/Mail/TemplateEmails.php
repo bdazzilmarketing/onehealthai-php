@@ -41,18 +41,24 @@ final class TemplateEmails implements TemplateMailer
     private function claimDelivery(string $key, string $template, string $recipient): string
     {
         return $this->db->withServiceContext(function (Tx $tx) use ($key, $template, $recipient) {
-            $inserted = $tx->select(
-                "insert into public.email_deliveries (idempotency_key, template, recipient_hash, status)
-                 values (?, ?, ?, 'sending')
-                 on conflict (idempotency_key) do nothing
-                 returning idempotency_key",
-                [$key, $template, self::recipientHash($recipient)]);
-            if (count($inserted) > 0) {
+            // A duplicate key means an earlier claim exists (ON CONFLICT DO
+            // NOTHING before); in MySQL a failed statement leaves the
+            // transaction usable.
+            try {
+                $tx->execute(
+                    "insert into email_deliveries (idempotency_key, template, recipient_hash, status)
+                     values (?, ?, ?, 'sending')",
+                    [$key, $template, self::recipientHash($recipient)]);
+
                 return 'send';
+            } catch (\PDOException $error) {
+                if (Db::errorCode($error) !== '23505') {
+                    throw $error;
+                }
             }
             $row = $tx->first(
-                'select status, claimed_at < now() - make_interval(secs => ?) as stale
-                 from public.email_deliveries where idempotency_key = ? for update',
+                'select status, claimed_at < now(6) - interval ? second as stale
+                 from email_deliveries where idempotency_key = ? for update',
                 [self::STALE_CLAIM_SECONDS, $key]);
             if ($row === null) {
                 throw new RuntimeException('Email delivery record disappeared');
@@ -64,8 +70,8 @@ final class TemplateEmails implements TemplateMailer
                 throw new RuntimeException('Email delivery already in progress');
             }
             $tx->execute(
-                "update public.email_deliveries
-                 set status = 'sending', attempts = attempts + 1, claimed_at = now()
+                "update email_deliveries
+                 set status = 'sending', attempts = attempts + 1, claimed_at = now(6)
                  where idempotency_key = ?",
                 [$key]);
 
@@ -76,8 +82,8 @@ final class TemplateEmails implements TemplateMailer
     private function finishDelivery(string $key, string $status): void
     {
         $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
-            "update public.email_deliveries
-             set status = ?, sent_at = case when ? = 'sent' then now() else sent_at end
+            "update email_deliveries
+             set status = ?, sent_at = case when ? = 'sent' then now(6) else sent_at end
              where idempotency_key = ?",
             [$status, $status, $key]));
     }

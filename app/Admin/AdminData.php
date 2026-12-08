@@ -2,6 +2,7 @@
 
 namespace App\Admin;
 
+use App\Auth\Crypto;
 use App\Calculator\LabMeta;
 use App\Database\Db;
 use App\Database\Tx;
@@ -16,8 +17,9 @@ use App\Support\Js;
  * Data access for the Admin Portal (port of src/lib/admin.server.ts, without
  * the role gates and account administration, which live in App\Auth\Roles and
  * AdminUsers). Reads and writes made on behalf of the signed-in user run in
- * that user's database context, so row-level security still decides what they
- * may touch; only audit logging uses the service context.
+ * that user's database context, through the staff_read_* and staff_write_*
+ * views, so the database still decides what they may touch (as row-level
+ * security did); only audit logging uses the service context.
  */
 final class AdminData
 {
@@ -36,7 +38,7 @@ final class AdminData
     public function getCurrentUserProfile(UserScope $db, string $userId): ?array
     {
         try {
-            $rows = $db->run(fn (Tx $tx) => $tx->rows('select id, email, full_name from public.profiles where id = ?', [$userId]));
+            $rows = $db->run(fn (Tx $tx) => $tx->rows('select id, email, full_name from staff_read_profiles where id = ?', [$userId]));
 
             return count($rows) === 1 ? $rows[0] : null;
         } catch (\Throwable) {
@@ -49,7 +51,7 @@ final class AdminData
     public function listAuditLog(UserScope $db, int $limit = 200): array
     {
         return self::guard('Unable to load audit log', fn () => $db->run(
-            fn (Tx $tx) => $tx->rows('select * from public.audit_log order by created_at desc limit ?', [$limit]),
+            fn (Tx $tx) => $tx->rows('select * from staff_read_audit_log order by created_at desc limit ?', [$limit]),
         ));
     }
 
@@ -58,7 +60,7 @@ final class AdminData
     public function listDatasetVersions(UserScope $db): array
     {
         return self::guard('Unable to load dataset versions', fn () => $db->run(
-            fn (Tx $tx) => $tx->rows('select * from public.dataset_versions order by uploaded_at desc'),
+            fn (Tx $tx) => $tx->rows('select * from staff_read_dataset_versions order by uploaded_at desc'),
         ));
     }
 
@@ -70,13 +72,13 @@ final class AdminData
     public function getPublishedVersions(UserScope $db): array
     {
         return self::guard('Unable to load published datasets', fn () => $db->run(
-            fn (Tx $tx) => $tx->rows("select * from public.dataset_versions where status = 'published'"),
+            fn (Tx $tx) => $tx->rows("select * from staff_read_dataset_versions where status = 'published'"),
         ));
     }
 
     private static function readDatasetVersion(Tx $tx, string $id): ?array
     {
-        return $tx->rows('select * from public.dataset_versions where id = ?', [$id])[0] ?? null;
+        return $tx->rows('select * from staff_read_dataset_versions where id = ?', [$id])[0] ?? null;
     }
 
     /**
@@ -91,7 +93,7 @@ final class AdminData
         $type = $input['workbookType'];
         $checksum = hash('sha256', $bytes);
         $versionNumber = (int) $db->run(fn (Tx $tx) => $tx->value(
-            'select version_number from public.dataset_versions where workbook_type = ? order by version_number desc limit 1',
+            'select version_number from staff_read_dataset_versions where workbook_type = ? order by version_number desc limit 1',
             [$type],
         )) + 1;
         // The original filename is kept in the database; the object key uses a safe form of it.
@@ -106,12 +108,17 @@ final class AdminData
         }
 
         try {
-            $version = $db->run(fn (Tx $tx) => $tx->rows(
-                'insert into public.dataset_versions
-                   (workbook_type, version_number, status, original_filename, storage_path, file_size, checksum, uploaded_by, notes)
-                 values (?, ?, ?, ?, ?, ?, ?, ?, ?) returning *',
-                [$type, $versionNumber, 'validating', $input['filename'], $storagePath, strlen($bytes), $checksum, $userId, $input['notes']],
-            ))[0] ?? null;
+            $newId = Crypto::uuid();
+            $version = $db->run(function (Tx $tx) use ($newId, $type, $versionNumber, $input, $storagePath, $bytes, $checksum, $userId) {
+                $tx->execute(
+                    'insert into staff_write_dataset_versions
+                       (id, workbook_type, version_number, status, original_filename, storage_path, file_size, checksum, uploaded_by, notes)
+                     values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                    [$newId, $type, $versionNumber, 'validating', $input['filename'], $storagePath, strlen($bytes), $checksum, $userId, $input['notes']],
+                );
+
+                return self::readDatasetVersion($tx, $newId);
+            });
         } catch (\Throwable) {
             $version = null;
         }
@@ -123,7 +130,7 @@ final class AdminData
         // The file register is informational; a failure here does not stop the import.
         try {
             $db->run(fn (Tx $tx) => $tx->execute(
-                'insert into public.uploaded_files
+                'insert into staff_write_uploaded_files
                    (dataset_version_id, workbook_type, filename, storage_path, file_size, file_type, checksum, uploaded_by)
                  values (?, ?, ?, ?, ?, ?, ?, ?)',
                 [$versionId, $type, $input['filename'], $storagePath, strlen($bytes), 'xlsx', $checksum, $userId],
@@ -145,7 +152,7 @@ final class AdminData
             $message = $error instanceof AppError ? $error->getMessage() : 'Workbook could not be parsed';
             $issues = [['severity' => 'critical', 'sheet' => '(workbook)', 'message' => $message]];
             $db->run(fn (Tx $tx) => $tx->execute(
-                "update public.dataset_versions set status = 'validation_failed', validated_at = now(),
+                "update staff_write_dataset_versions set status = 'validation_failed', validated_at = now(6),
                    validation_summary = ?::jsonb, validation_issues = ?::jsonb where id = ?",
                 [Js::stringify(['criticalErrors' => 1, 'warnings' => 0]), Js::stringify($issues), $versionId],
             ));
@@ -158,8 +165,8 @@ final class AdminData
 
         $status = $parsed['summary']['criticalErrors'] > 0 ? 'validation_failed' : 'validated';
         $db->run(fn (Tx $tx) => $tx->execute(
-            'update public.dataset_versions set status = ?, validated_at = now(),
-               validation_summary = ?::jsonb, validation_issues = ?::jsonb, updated_at = now() where id = ?',
+            'update staff_write_dataset_versions set status = ?, validated_at = now(6),
+               validation_summary = ?::jsonb, validation_issues = ?::jsonb, updated_at = now(6) where id = ?',
             [$status, Js::stringify($parsed['summary']), Js::stringify($parsed['issues']), $versionId],
         ));
 
@@ -210,6 +217,8 @@ final class AdminData
             $groupIds = [];
             $rows = array_map(fn (array $g) => $base + [
                 'sub_lab_id' => $subLabId($g['subLabCode']),
+                // Hidden copy of sub_lab_id behind the unique (sub lab, name) rule; see 0001_schema.sql.
+                'sub_lab_key' => $subLabId($g['subLabCode']) ?? '00000000-0000-0000-0000-000000000000',
                 'group_name' => $g['groupName'],
                 'normalized_group_name' => $g['normalized'],
                 'display_order' => $g['order'],
@@ -259,27 +268,30 @@ final class AdminData
     }
 
     /**
-     * Inserts rows that all have the same columns, 500 at a time.
+     * Inserts rows that all have the same columns, 500 at a time, through the
+     * table's staff_write_ view. Each row gets its id here, so the inserted
+     * rows can be returned without a RETURNING clause.
      *
      * @param  list<array<string, mixed>>  $rows
      * @return list<array<string, mixed>> the returned columns, when asked for
      */
     private static function insertMany(Tx $tx, string $table, array $rows, string $returning = ''): array
     {
-        $out = [];
+        $rows = array_map(fn (array $row) => ['id' => Crypto::uuid()] + $row, $rows);
         foreach (array_chunk($rows, 500) as $chunk) {
             $columns = array_keys($chunk[0]);
             $marks = '('.implode(', ', array_fill(0, count($columns), '?')).')';
-            $sql = "insert into public.{$table} (".implode(', ', $columns).') values '.implode(', ', array_fill(0, count($chunk), $marks));
-            $params = array_merge(...array_map(array_values(...), $chunk));
-            if ($returning === '') {
-                $tx->execute($sql, $params);
-            } else {
-                array_push($out, ...$tx->select("{$sql} returning {$returning}", $params));
-            }
+            $tx->execute(
+                "insert into staff_write_{$table} (".implode(', ', $columns).') values '.implode(', ', array_fill(0, count($chunk), $marks)),
+                array_merge(...array_map(array_values(...), $chunk)),
+            );
         }
+        if ($returning === '') {
+            return [];
+        }
+        $keep = array_flip(array_map(trim(...), explode(',', $returning)));
 
-        return $out;
+        return array_map(fn (array $row) => array_intersect_key($row, $keep), $rows);
     }
 
     // --------------------------------------------------------- dataset trees
@@ -289,15 +301,15 @@ final class AdminData
     {
         return $db->run(fn (Tx $tx) => [
             'version' => self::readDatasetVersion($tx, $versionId),
-            'subLabs' => $tx->rows('select id, code, name from public.sub_labs where dataset_version_id = ? order by display_order', [$versionId]),
-            'groups' => $tx->rows('select id, sub_lab_id, group_name from public.parameter_groups where dataset_version_id = ? order by display_order', [$versionId]),
-            'categories' => $tx->rows('select id, sub_lab_id, category_name from public.hardware_categories where dataset_version_id = ? order by display_order', [$versionId]),
+            'subLabs' => $tx->rows('select id, code, name from staff_read_sub_labs where dataset_version_id = ? order by display_order', [$versionId]),
+            'groups' => $tx->rows('select id, sub_lab_id, group_name from staff_read_parameter_groups where dataset_version_id = ? order by display_order', [$versionId]),
+            'categories' => $tx->rows('select id, sub_lab_id, category_name from staff_read_hardware_categories where dataset_version_id = ? order by display_order', [$versionId]),
             'parameters' => $tx->rows(
                 'select id, sub_lab_id, parameter_group_id, parameter_name, price_per_test, optional_notes
-                 from public.parameters where dataset_version_id = ? order by display_order', [$versionId]),
+                 from staff_read_parameters where dataset_version_id = ? order by display_order', [$versionId]),
             'hardware' => $tx->rows(
                 'select id, sub_lab_id, parameter_group_id, hardware_category_id, hardware_name, price
-                 from public.hardware where dataset_version_id = ? order by display_order', [$versionId]),
+                 from staff_read_hardware where dataset_version_id = ? order by display_order', [$versionId]),
         ]);
     }
 
@@ -308,11 +320,11 @@ final class AdminData
         // it is already the published one, fall back to the version it superseded.
         $published = $db->run(function (Tx $tx) use ($draftId, $workbookType) {
             return $tx->first(
-                "select id, version_number from public.dataset_versions
+                "select id, version_number from staff_read_dataset_versions
                  where workbook_type = ? and status = 'published' and id <> ?
                  order by version_number desc limit 1", [$workbookType, $draftId],
             ) ?? $tx->first(
-                "select id, version_number from public.dataset_versions
+                "select id, version_number from staff_read_dataset_versions
                  where workbook_type = ? and status = 'archived' and id <> ? and published_at is not null
                  order by version_number desc limit 1", [$workbookType, $draftId],
             );
@@ -399,13 +411,13 @@ final class AdminData
             throw new AppError('This dataset has critical validation errors and cannot be published');
         }
         $previous = $db->run(fn (Tx $tx) => $tx->select(
-            "select version_number from public.dataset_versions where workbook_type = ? and status = 'published'",
+            "select version_number from staff_read_dataset_versions where workbook_type = ? and status = 'published'",
             [$version['workbook_type']],
         ));
         $previous = count($previous) === 1 ? $previous[0] : null;
 
         try {
-            $db->run(fn (Tx $tx) => $tx->value('select public.publish_dataset_version(?)', [$versionId]));
+            $db->run(fn (Tx $tx) => $tx->call('publish_dataset_version', [$versionId]));
         } catch (\Throwable $error) {
             throw new AppError(preg_replace('/^.*Forbidden/', 'Forbidden', Db::errorMessage($error)));
         }
@@ -423,21 +435,20 @@ final class AdminData
 
     public function getSettings(UserScope $db): array
     {
-        return self::guard('Unable to load settings', fn () => $db->run(fn (Tx $tx) => $tx->rows('select * from public.settings')));
+        return self::guard('Unable to load settings', fn () => $db->run(fn (Tx $tx) => $tx->rows('select * from staff_read_settings')));
     }
 
     /** @param  object  $value a JSON object of text, number and true/false values */
     public function updateSetting(UserScope $db, string $userId, ?string $userEmail, string $key, object $value): array
     {
         try {
-            $previous = $db->run(fn (Tx $tx) => $tx->rows('select value from public.settings where key = ?', [$key]))[0] ?? null;
+            $previous = $db->run(fn (Tx $tx) => $tx->rows('select value from staff_read_settings where `key` = ?', [$key]))[0] ?? null;
         } catch (\Throwable) {
             $previous = null;
         }
         self::guard('Unable to save setting', fn () => $db->run(fn (Tx $tx) => $tx->execute(
-            'insert into public.settings (key, value, updated_by, updated_at) values (?, ?::jsonb, ?, now())
-             on conflict (key) do update set
-               value = excluded.value, updated_by = excluded.updated_by, updated_at = excluded.updated_at',
+            'insert into staff_write_settings (`key`, value, updated_by, updated_at) values (?, ?::jsonb, ?, now(6))
+             on duplicate key update value = values(value), updated_by = values(updated_by), updated_at = values(updated_at)',
             [$key, Js::stringify($value), $userId],
         )));
         $this->audit->record('settings.update', $userId, $userEmail, [
@@ -454,7 +465,7 @@ final class AdminData
     public function listPrompts(UserScope $db): array
     {
         return self::guard('Unable to load AI prompt versions', fn () => $db->run(
-            fn (Tx $tx) => $tx->rows('select * from public.ai_prompt_versions order by version_number desc'),
+            fn (Tx $tx) => $tx->rows('select * from staff_read_ai_prompt_versions order by version_number desc'),
         ));
     }
 
@@ -462,13 +473,14 @@ final class AdminData
     public function createPromptVersion(UserScope $db, string $userId, ?string $userEmail, array $input): array
     {
         $versionNumber = (int) $db->run(fn (Tx $tx) => $tx->value(
-            'select version_number from public.ai_prompt_versions order by version_number desc limit 1',
+            'select version_number from staff_read_ai_prompt_versions order by version_number desc limit 1',
         )) + 1;
         try {
-            $id = $db->run(fn (Tx $tx) => $tx->value(
-                'insert into public.ai_prompt_versions (prompt_name, prompt_text, model, version_number, status, created_by)
-                 values (?, ?, ?, ?, ?, ?) returning id',
-                [$input['promptName'], $input['promptText'], $input['model'], $versionNumber, 'draft', $userId],
+            $id = Crypto::uuid();
+            $db->run(fn (Tx $tx) => $tx->execute(
+                'insert into staff_write_ai_prompt_versions (id, prompt_name, prompt_text, model, version_number, status, created_by)
+                 values (?, ?, ?, ?, ?, ?, ?)',
+                [$id, $input['promptName'], $input['promptText'], $input['model'], $versionNumber, 'draft', $userId],
             ));
         } catch (\Throwable) {
             $id = null;
@@ -489,11 +501,11 @@ final class AdminData
     {
         return PromptActivation::activate(
             fn (string $id) => $db->run(fn (Tx $tx) => $tx->first(
-                'select id, status, prompt_text, model, version_number from public.ai_prompt_versions where id = ?', [$id],
+                'select id, status, prompt_text, model, version_number from staff_read_ai_prompt_versions where id = ?', [$id],
             )),
             function (string $id) use ($db): ?string {
                 try {
-                    $db->run(fn (Tx $tx) => $tx->value('select public.activate_ai_prompt(?)', [$id]));
+                    $db->run(fn (Tx $tx) => $tx->call('activate_ai_prompt', [$id]));
 
                     return null;
                 } catch (\Throwable $error) {

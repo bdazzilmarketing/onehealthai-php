@@ -38,17 +38,11 @@ final class AiTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        self::$database = new TestDatabase(55447, 'ai');
+        self::$database = new TestDatabase('ai');
         self::$database->install();
         self::$owner = self::$database->connect(self::$database->migratorUrl);
-        self::$owner->exec('SET ROLE onehealth_owner');
         $insert = function (string $name, string $table, array $row) {
-            $columns = implode(', ', array_keys($row));
-            $marks = implode(', ', array_fill(0, count($row), '?'));
-            $statement = self::$owner->prepare("insert into public.{$table} ({$columns}) values ({$marks}) returning id");
-            $statement->execute(array_values($row));
-
-            return self::$ids[$name] = $statement->fetchColumn();
+            return self::$ids[$name] = TestDatabase::insert(self::$owner, $table, $row);
         };
         $v = $insert('coreVersion', 'dataset_versions', ['workbook_type' => 'core_lab', 'version_number' => 1, 'status' => 'published', 'original_filename' => 'core.xlsx']);
         $lab = $insert('core', 'laboratories', ['dataset_version_id' => $v, 'code' => 'core_lab', 'name' => 'Core Lab']);
@@ -69,16 +63,15 @@ final class AiTest extends TestCase
     {
         parent::setUp();
         config([
-            'database.connections.pgsql.url' => self::$database->appUrl,
-            'database.connections.pgsql.sslmode' => 'disable',
+            ...self::$database->config(),
             'onehealth.env.OPENAI_API_KEY' => 'sk-test-key',
             'onehealth.env.AI_QUOTA_HASH_SECRET' => self::SECRET,
         ]);
         // Wide limits by default; the limit tests narrow one at a time.
-        self::$owner->exec('update public.ai_quota_settings set enabled = true, visitor_per_minute = 1000, visitor_per_hour = 10000, visitor_per_day = 100000,
+        self::$owner->exec('update ai_quota_settings set enabled = true, visitor_per_minute = 1000, visitor_per_hour = 10000, visitor_per_day = 100000,
             ip_per_minute = 10000, ip_per_hour = 100000, ip_per_day = 1000000, ip_rolling_limit = null, ip_rolling_window_seconds = null,
             visitor_min_interval_seconds = null, max_input_chars = 2000, max_turns = 40');
-        self::$owner->exec('delete from public.ai_usage_events');
+        self::$owner->exec('delete from ai_usage_events');
 
         $this->answers = [
             'classifier' => ['category' => 'allowed'],
@@ -157,12 +150,12 @@ final class AiTest extends TestCase
 
     private static function events(): array
     {
-        return self::$owner->query('select * from public.ai_usage_events order by created_at, id')->fetchAll(PDO::FETCH_ASSOC);
+        return self::$owner->query('select * from ai_usage_events order by created_at, id')->fetchAll(PDO::FETCH_ASSOC);
     }
 
     private static function conversation(string $id): array|false
     {
-        $statement = self::$owner->prepare('select * from public.ai_conversations where id = ?');
+        $statement = self::$owner->prepare('select * from ai_conversations where id = ?');
         $statement->execute([$id]);
 
         return $statement->fetch(PDO::FETCH_ASSOC);
@@ -170,7 +163,7 @@ final class AiTest extends TestCase
 
     private static function inflight(): array
     {
-        return self::$owner->query('select * from public.ai_inflight order by created_at desc limit 1')->fetch(PDO::FETCH_ASSOC);
+        return self::$owner->query('select * from ai_inflight order by created_at desc limit 1')->fetch(PDO::FETCH_ASSOC);
     }
 
     private function kinds(): array
@@ -341,7 +334,7 @@ final class AiTest extends TestCase
         ];
         foreach ($cases as [$kind, $answer, $calls, $outcome, $category]) {
             $this->calls = [];
-            self::$owner->exec('delete from public.ai_usage_events');
+            self::$owner->exec('delete from ai_usage_events');
             $saved = $this->answers[$kind];
             $this->answers[$kind] = $answer;
             $jar = [];
@@ -360,7 +353,7 @@ final class AiTest extends TestCase
         // Every way the reviewer can fail is a refusal, not an answer.
         foreach ([[502, 'reviewer_http_502'], ['{"verdict":"approve"}', 'reviewer_malformed'], [['verdict' => 'approve', 'issue' => 'creative'], 'reviewer_inconsistent'],
             [new ConnectionException('cURL error 28: timed out'), 'reviewer_timeout']] as [$answer, $reason]) {
-            self::$owner->exec('delete from public.ai_usage_events');
+            self::$owner->exec('delete from ai_usage_events');
             $this->answers['reviewer'] = is_string($answer) ? json_encode(['output_text' => $answer]) : $answer;
             $jar = [];
             $data = $this->say('Core Lab Chemistry with Sodium', $jar)->assertStatus(200)->json();
@@ -373,7 +366,7 @@ final class AiTest extends TestCase
     public function test_limits_are_enforced_in_the_database_before_the_provider(): void
     {
         // Per-visitor spacing: the second message inside the interval waits.
-        self::$owner->exec('update public.ai_quota_settings set visitor_min_interval_seconds = 30');
+        self::$owner->exec('update ai_quota_settings set visitor_min_interval_seconds = 30');
         $jar = [];
         $first = $this->say('Core Lab Chemistry with Sodium', $jar)->assertStatus(200)->json();
         $this->calls = [];
@@ -389,7 +382,7 @@ final class AiTest extends TestCase
         $this->assertNotNull($events[1]['limit_triggered']);
 
         // Switched off by an administrator: answered as a budget stop.
-        self::$owner->exec('update public.ai_quota_settings set visitor_min_interval_seconds = null, enabled = false');
+        self::$owner->exec('update ai_quota_settings set visitor_min_interval_seconds = null, enabled = false');
         $off = $this->say('Add Potassium', $jar, $first['sessionId'])->assertStatus(503);
         $this->assertSame('rate_limited', $off->json('code'));
         $this->assertNotNull($off->headers->get('Retry-After'));
@@ -397,7 +390,7 @@ final class AiTest extends TestCase
         $this->assertSame([], $this->calls);
 
         // Conversation length.
-        self::$owner->exec('update public.ai_quota_settings set enabled = true, max_turns = 1');
+        self::$owner->exec('update ai_quota_settings set enabled = true, max_turns = 1');
         $this->say('Add Potassium', $jar, $first['sessionId'])->assertStatus(429)->assertExactJson([
             'ok' => false, 'code' => 'rate_limited', 'message' => 'This conversation has reached its length limit. Start over, or continue in Manual Mode.',
         ]);
@@ -416,7 +409,7 @@ final class AiTest extends TestCase
         $first = $this->say('Core Lab Chemistry with Sodium, 5000 tests per year', $jar)->json();
         $this->answers['generation'] = self::turn(['sodium', 'potassium']);
         $this->answers['reviewer'] = function () use ($first) {
-            self::$owner->prepare('update public.ai_conversations set updated_at = clock_timestamp() where id = ?')->execute([$first['sessionId']]);
+            self::$owner->prepare('update ai_conversations set updated_at = sysdate(6) where id = ?')->execute([$first['sessionId']]);
 
             return ['verdict' => 'approve', 'issue' => 'none'];
         };

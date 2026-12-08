@@ -19,7 +19,7 @@ final class Audit
         // Best effort: a failed audit write never fails the audited action.
         try {
             $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
-                'insert into public.audit_log (event_type, actor_id, actor_email, details) values (?, ?, ?, ?::jsonb)',
+                'insert into audit_log (event_type, actor_id, actor_email, details) values (?, ?, ?, ?::jsonb)',
                 [$eventType, $actorId, $actorEmail, Js::stringify((object) $details)],
             ));
         } catch (\Throwable $error) {

@@ -2,6 +2,7 @@
 
 namespace App\Leads;
 
+use App\Auth\Crypto;
 use App\Database\Db;
 use App\Database\Tx;
 use App\Support\AppError;
@@ -42,7 +43,7 @@ final class LeadSessions
         if ($existingId !== null && Db::isUuid($existingId)) {
             try {
                 $existing = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-                    'select '.self::COLUMNS.' from public.calculator_sessions where id = ?',
+                    'select '.self::COLUMNS.' from calculator_sessions where id = ?',
                     [$existingId],
                 ));
             } catch (\Throwable) {
@@ -51,18 +52,17 @@ final class LeadSessions
 
             if ($existing && $existing['email'] === $lead['email']) {
                 try {
-                    $updated = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-                        'update public.calculator_sessions set
+                    $updated = $this->db->withServiceContext(fn (Tx $tx) => $tx->execute(
+                        'update calculator_sessions set
                             full_name = ?,
                             company = ?,
                             phone = ?,
                             phone_normalized = ?,
                             selected_mode = ?,
-                            last_seen_at = now()
-                          where id = ?
-                          returning '.self::COLUMNS,
+                            last_seen_at = now(6)
+                          where id = ?',
                         [$lead['fullName'], $lead['company'], $lead['phone'], Lead::normalizePhone($lead['phone']), $mode, $existingId],
-                    ));
+                    ) === 1 ? $tx->first('select '.self::COLUMNS.' from calculator_sessions where id = ?', [$existingId]) : null);
                 } catch (\Throwable) {
                     $updated = null;
                 }
@@ -74,14 +74,18 @@ final class LeadSessions
 
         $data = null;
         try {
-            $data = $this->db->withServiceContext(fn (Tx $tx) => $tx->first(
-                'insert into public.calculator_sessions (full_name, company, phone, phone_normalized, email, selected_mode)
-                 values (?, ?, ?, ?, ?, ?)
-                 returning '.self::COLUMNS,
-                [$lead['fullName'], $lead['company'], $lead['phone'], Lead::normalizePhone($lead['phone']), $lead['email'], $mode],
-            ));
+            $newId = Crypto::uuid();
+            $data = $this->db->withServiceContext(function (Tx $tx) use ($newId, $lead, $mode) {
+                $tx->execute(
+                    'insert into calculator_sessions (id, full_name, company, phone, phone_normalized, email, selected_mode)
+                     values (?, ?, ?, ?, ?, ?, ?)',
+                    [$newId, $lead['fullName'], $lead['company'], $lead['phone'], Lead::normalizePhone($lead['phone']), $lead['email'], $mode],
+                );
+
+                return $tx->first('select '.self::COLUMNS.' from calculator_sessions where id = ?', [$newId]);
+            });
         } catch (\Throwable $error) {
-            error_log('[lead-session] create failed '.json_encode(['code' => $error->getCode()]));
+            error_log('[lead-session] create failed '.json_encode(['code' => Db::errorCode($error)]));
         }
 
         if (! $data) {

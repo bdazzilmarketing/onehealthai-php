@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Database\DbRoles;
 use App\Database\SqlMigrator;
 use Illuminate\Console\Command;
 use Throwable;
@@ -10,7 +11,7 @@ class MigrateSql extends Command
 {
     protected $signature = 'onehealth:migrate';
 
-    protected $description = 'Apply database/sql/migrations to MIGRATION_DATABASE_URL (the migration login, not the runtime login)';
+    protected $description = 'Apply database/mysql/migrations to MIGRATION_DATABASE_URL (the migration login, not the runtime login)';
 
     public function handle(): int
     {
@@ -21,7 +22,7 @@ class MigrateSql extends Command
             return self::FAILURE;
         }
         try {
-            $result = SqlMigrator::migrate(SqlMigrator::connect($url), database_path('sql/migrations'), fn ($line) => $this->line($line));
+            $result = SqlMigrator::migrate(SqlMigrator::connect($url), database_path('mysql/migrations'), DbRoles::fromConfig(), fn ($line) => $this->line($line));
             $this->info(count($result['applied']).' applied, '.count($result['skipped']).' already applied');
 
             return self::SUCCESS;

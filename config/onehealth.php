@@ -23,7 +23,7 @@ $names = [
     // AI assistant: usage-limit hashing and optional content-free QA diagnostics
     'AI_QUOTA_HASH_SECRET', 'AI_QA_DIAGNOSTICS_TOKEN', 'AI_QA_DIAGNOSTICS_EXPIRES_AT',
     // Database schema installation (console only)
-    'MIGRATION_DATABASE_URL',
+    'MIGRATION_DATABASE_URL', 'DB_ROLE_PREFIX', 'DB_APP_LOGIN_HOST',
 ];
 
 $env = [];

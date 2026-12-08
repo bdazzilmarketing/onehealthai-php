@@ -60,20 +60,19 @@ final class ReportsTest extends TestCase
 
     public static function setUpBeforeClass(): void
     {
-        self::$database = new TestDatabase(55448, 'reports');
+        self::$database = new TestDatabase('reports');
         self::$database->install();
         self::$store = sys_get_temp_dir().'/onehealth-reports-'.bin2hex(random_bytes(6));
         self::$owner = self::$database->connect(self::$database->migratorUrl);
-        self::$owner->exec('SET ROLE onehealth_owner');
         foreach (['admin', 'security_auditor', 'none'] as $role) {
             $id = self::$users[$role] = Crypto::uuid();
-            self::$owner->prepare('insert into auth.users (id, email) values (?, ?)')->execute([$id, "{$role}@example.test"]);
-            self::$owner->prepare('insert into public.profiles (id, email, full_name) values (?, ?, ?)')->execute([$id, "{$role}@example.test", ucfirst($role)]);
+            self::$owner->prepare('insert into auth_users (id, email) values (?, ?)')->execute([$id, "{$role}@example.test"]);
+            self::$owner->prepare('insert into profiles (id, email, full_name) values (?, ?, ?)')->execute([$id, "{$role}@example.test", ucfirst($role)]);
             if ($role !== 'none') {
-                self::$owner->prepare('insert into public.user_roles (user_id, role) values (?, ?)')->execute([$id, $role]);
+                self::$owner->prepare('insert into user_roles (user_id, role) values (?, ?)')->execute([$id, $role]);
             }
         }
-        self::$owner->exec("insert into public.sales_report_recipients (email, active) values ('sales@example.test', true), ('old@example.test', false)");
+        self::$owner->exec("insert into sales_report_recipients (email, active) values ('sales@example.test', true), ('old@example.test', false)");
     }
 
     public static function tearDownAfterClass(): void
@@ -86,8 +85,7 @@ final class ReportsTest extends TestCase
     {
         parent::setUp();
         config([
-            'database.connections.pgsql.url' => self::$database->appUrl,
-            'database.connections.pgsql.sslmode' => 'disable',
+            ...self::$database->config(),
             'onehealth.env.AUTH_SECRET' => str_pad('test-secret-', 48, 'x'),
             'onehealth.env.AUTH_BASE_URL' => self::ORIGIN,
             'onehealth.env.AUTH_MFA_REQUIRED_ROLES' => '',
@@ -153,8 +151,8 @@ final class ReportsTest extends TestCase
     {
         $id = Crypto::uuid();
         $reference = 'OH-TEST-'.strtoupper(substr($id, 0, 8));
-        $session = self::$owner->query("insert into public.calculator_sessions (full_name, company, phone, email) values ('Lead', 'Lab', '+971500000000', 'lead@example.test') returning id")->fetchColumn();
-        self::$owner->prepare("insert into public.calculator_submissions
+        $session = TestDatabase::insert(self::$owner, 'calculator_sessions', ['full_name' => 'Lead', 'company' => 'Lab', 'phone' => '+971500000000', 'email' => 'lead@example.test']);
+        self::$owner->prepare("insert into calculator_submissions
             (id, reference_id, calculator_session_id, idempotency_key, full_name, company, phone, email, calculation_version, internal_total, public_low, public_high, report_status, email_status)
             values (?, ?, ?, ?, 'Lead', 'Lab', '+971500000000', 'lead@example.test', 'test', 1000, 900, 1100, 'pending', 'pending')")
             ->execute([$id, $reference, $session, $id]);
@@ -165,12 +163,12 @@ final class ReportsTest extends TestCase
     private static function state(string $id): array
     {
         return self::$owner->query("select report_status, email_status, report_storage_path, report_version, report_auto_attempts, email_attempt_count, email_error, email_recipients
-            from public.calculator_submissions where id = '{$id}'")->fetch(PDO::FETCH_ASSOC);
+            from calculator_submissions where id = '{$id}'")->fetch(PDO::FETCH_ASSOC);
     }
 
     private static function ledger(string $key): ?array
     {
-        $statement = self::$owner->prepare('select status, attempts, recipient_hash from public.email_deliveries where idempotency_key = ?');
+        $statement = self::$owner->prepare('select status, attempts, recipient_hash from email_deliveries where idempotency_key = ?');
         $statement->execute([$key]);
 
         return $statement->fetch(PDO::FETCH_ASSOC) ?: null;
@@ -178,7 +176,7 @@ final class ReportsTest extends TestCase
 
     private static function audit(string $eventType): array
     {
-        $statement = self::$owner->prepare('select actor_id, actor_email, details from public.audit_log where event_type = ? order by created_at desc limit 1');
+        $statement = self::$owner->prepare('select actor_id, actor_email, details from audit_log where event_type = ? order by created_at desc limit 1');
         $statement->execute([$eventType]);
         $row = $statement->fetch(PDO::FETCH_ASSOC);
 
@@ -237,7 +235,7 @@ final class ReportsTest extends TestCase
         $this->assertCount(0, $this->outbox);
 
         // Back-off has passed (simulated by ageing the claim), then the sweep retries.
-        self::$owner->exec("update public.calculator_submissions set email_claimed_at = now() - interval '1 day' where id = '{$id}'");
+        self::$owner->exec("update calculator_submissions set email_claimed_at = now(6) - interval 1 day where id = '{$id}'");
         $this->cron('sales-report-recovery')->assertStatus(200);
         $this->assertSame(['sent', 2], [self::state($id)['email_status'], self::state($id)['email_attempt_count']]);
         $this->assertCount(1, $this->outbox);
@@ -258,14 +256,14 @@ final class ReportsTest extends TestCase
         $this->assertSame(['skipped' => true, 'report' => null, 'email' => null], $failing->runAutomatic($id));
 
         // After five automatic attempts the sweep leaves it for an administrator.
-        self::$owner->exec("update public.calculator_submissions set report_auto_attempts = 5, report_claimed_at = now() - interval '1 day' where id = '{$id}'");
+        self::$owner->exec("update calculator_submissions set report_auto_attempts = 5, report_claimed_at = now(6) - interval 1 day where id = '{$id}'");
         $this->assertSame(['skipped' => true, 'report' => null, 'email' => null], $this->app->make(SalesReports::class)->runAutomatic($id));
         $this->assertCount(0, $this->outbox);
 
         // A claim abandoned mid-generation is picked up once it is stale.
-        self::$owner->exec("update public.calculator_submissions set report_status = 'generating', report_auto_attempts = 1, report_claimed_at = now() - interval '5 minutes' where id = '{$id}'");
+        self::$owner->exec("update calculator_submissions set report_status = 'generating', report_auto_attempts = 1, report_claimed_at = now(6) - interval 5 minute where id = '{$id}'");
         $this->assertTrue($this->app->make(SalesReports::class)->runAutomatic($id)['skipped']);
-        self::$owner->exec("update public.calculator_submissions set report_claimed_at = now() - interval '16 minutes' where id = '{$id}'");
+        self::$owner->exec("update calculator_submissions set report_claimed_at = now(6) - interval 16 minute where id = '{$id}'");
         $this->assertSame(['skipped' => false, 'report' => 'generated', 'email' => 'sent'], $this->app->make(SalesReports::class)->runAutomatic($id));
     }
 
@@ -307,12 +305,12 @@ final class ReportsTest extends TestCase
             'recipients' => [['email' => 'sales@example.test', 'outcome' => 'failed']], 'error' => 'temporary failure'], $failed['details']);
 
         // Without an active recipient the notification fails with a clear reason.
-        self::$owner->exec('update public.sales_report_recipients set active = false');
+        self::$owner->exec('update sales_report_recipients set active = false');
         try {
             $this->send('POST', '/api/fn/resendSalesNotification', 'admin', $body)->assertStatus(200)
                 ->assertExactJson(['status' => 'failed', 'error' => 'No active sales report recipients are configured']);
         } finally {
-            self::$owner->exec("update public.sales_report_recipients set active = true where email = 'sales@example.test'");
+            self::$owner->exec("update sales_report_recipients set active = true where email = 'sales@example.test'");
         }
     }
 
@@ -355,7 +353,7 @@ final class ReportsTest extends TestCase
     {
         $mailer = $this->app->make(TemplateMailer::class);
         $key = 'test-'.Crypto::uuid();
-        self::$owner->prepare("insert into public.email_deliveries (idempotency_key, template, recipient_hash, status) values (?, 'admin-account-link', 'h', 'sending')")->execute([$key]);
+        self::$owner->prepare("insert into email_deliveries (idempotency_key, template, recipient_hash, status) values (?, 'admin-account-link', 'h', 'sending')")->execute([$key]);
         try {
             $mailer->send('admin-account-link', 'a@example.test', self::LINK, $key);
             $this->fail('the send should have been refused');
@@ -363,7 +361,7 @@ final class ReportsTest extends TestCase
             $this->assertSame('Email delivery already in progress', $error->getMessage());
         }
         $this->assertCount(0, $this->outbox);
-        self::$owner->prepare("update public.email_deliveries set claimed_at = now() - interval '1 hour' where idempotency_key = ?")->execute([$key]);
+        self::$owner->prepare('update email_deliveries set claimed_at = now(6) - interval 1 hour where idempotency_key = ?')->execute([$key]);
         $mailer->send('admin-account-link', 'a@example.test', self::LINK, $key);
         $this->assertCount(1, $this->outbox);
     }
@@ -371,11 +369,11 @@ final class ReportsTest extends TestCase
     public function test_unkeyed_mail_is_sent_every_time_and_unknown_templates_are_refused(): void
     {
         $mailer = $this->app->make(TemplateMailer::class);
-        $before = (int) self::$owner->query('select count(*) from public.email_deliveries')->fetchColumn();
+        $before = (int) self::$owner->query('select count(*) from email_deliveries')->fetchColumn();
         $mailer->send('admin-account-link', 'a@example.test', self::LINK);
         $mailer->send('admin-account-link', 'a@example.test', self::LINK);
         $this->assertCount(2, $this->outbox);
-        $this->assertSame($before, (int) self::$owner->query('select count(*) from public.email_deliveries')->fetchColumn());
+        $this->assertSame($before, (int) self::$owner->query('select count(*) from email_deliveries')->fetchColumn());
         try {
             $mailer->send('nope', 'a@example.test', []);
             $this->fail('an unknown template should be refused');
@@ -387,10 +385,10 @@ final class ReportsTest extends TestCase
     public function test_the_ledger_is_not_reachable_by_staff(): void
     {
         try {
-            $this->app->make(Db::class)->withUserContext(self::$users['admin'], fn (Tx $tx) => $tx->select('select * from public.email_deliveries'));
+            $this->app->make(Db::class)->withUserContext(self::$users['admin'], fn (Tx $tx) => $tx->select('select * from email_deliveries'));
             $this->fail('staff should not read the ledger');
         } catch (\Throwable $error) {
-            $this->assertStringContainsString('permission denied', $error->getMessage());
+            $this->assertStringContainsString('command denied', $error->getMessage());
         }
     }
 
@@ -514,18 +512,18 @@ final class ReportsTest extends TestCase
     public function test_maintenance_cleans_up_expired_records(): void
     {
         $admin = self::$users['admin'];
-        self::$owner->exec("insert into auth.sessions (user_id, token, expires_at) values
-            ('{$admin}', '".Crypto::uuid()."', now() - interval '1 hour'), ('{$admin}', '".Crypto::uuid()."', now() + interval '1 hour')");
-        self::$owner->exec("insert into auth.verifications (identifier, value, expires_at) values ('old', 'v', now() - interval '1 hour')");
-        self::$owner->exec("insert into public.ai_rate_buckets (scope, key_hash, window_kind, window_start, count) values ('ip', '".str_repeat('k', 32)."', 'm', now() - interval '3 days', 1)");
-        self::$owner->exec("insert into public.email_deliveries (idempotency_key, template, recipient_hash, status, created_at) values ('ancient', 'admin-account-link', 'h', 'sent', now() - interval '31 days')");
-        $sessions = fn () => (int) self::$owner->query("select count(*) from auth.sessions where user_id = '{$admin}'")->fetchColumn();
+        self::$owner->exec("insert into auth_sessions (id, user_id, token, expires_at) values
+            ('".Crypto::uuid()."', '{$admin}', '".Crypto::uuid()."', now(6) - interval 1 hour), ('".Crypto::uuid()."', '{$admin}', '".Crypto::uuid()."', now(6) + interval 1 hour)");
+        self::$owner->exec("insert into auth_verifications (identifier, value, expires_at) values ('old', 'v', now(6) - interval 1 hour)");
+        self::$owner->exec("insert into ai_rate_buckets (scope, key_hash, window_kind, window_start, count) values ('ip', '".str_repeat('k', 32)."', 'm', now(6) - interval 3 day, 1)");
+        self::$owner->exec("insert into email_deliveries (idempotency_key, template, recipient_hash, status, created_at) values ('ancient', 'admin-account-link', 'h', 'sent', now(6) - interval 31 day)");
+        $sessions = fn () => (int) self::$owner->query("select count(*) from auth_sessions where user_id = '{$admin}'")->fetchColumn();
         $before = $sessions();
 
         $response = $this->cron('maintenance', method: 'POST')->assertStatus(200);
         $this->assertSame('{"ok":true,"result":{"expiredSessions":1,"expiredLinks":1,"emailRecords":1}}', $response->getContent());
         $this->assertSame($before - 1, $sessions());
-        $this->assertSame(0, (int) self::$owner->query("select count(*) from public.ai_rate_buckets where window_start < now() - interval '2 days'")->fetchColumn());
+        $this->assertSame(0, (int) self::$owner->query('select count(*) from ai_rate_buckets where window_start < now(6) - interval 2 day')->fetchColumn());
         $this->assertNull(self::ledger('ancient'));
     }
 
@@ -535,9 +533,9 @@ final class ReportsTest extends TestCase
         $this->call('HEAD', '/api/health')->assertStatus(200);
         $this->get('/api/health/ready')->assertStatus(200)->assertContent('{"status":"ready"}');
 
-        config(['database.connections.pgsql.url' => 'postgres://nobody:wrong@127.0.0.1:1/none']);
+        config(['database.connections.onehealth.url' => 'mysql://nobody:wrong@127.0.0.1:1/none']);
         $this->app->forgetInstance(Db::class);
-        \Illuminate\Support\Facades\DB::purge('pgsql');
+        \Illuminate\Support\Facades\DB::purge('onehealth');
         $this->get('/api/health/ready')->assertStatus(503)->assertContent('{"status":"unavailable"}');
     }
 

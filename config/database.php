@@ -17,7 +17,7 @@ return [
     |
     */
 
-    'default' => env('DB_CONNECTION', 'pgsql'),
+    'default' => 'onehealth',
 
     /*
     |--------------------------------------------------------------------------
@@ -60,7 +60,7 @@ return [
             'strict' => true,
             'engine' => null,
             'options' => extension_loaded('pdo_mysql') ? array_filter([
-                Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
+                (PHP_VERSION_ID >= 80400 ? Mysql::ATTR_SSL_CA : PDO::MYSQL_ATTR_SSL_CA) => env('MYSQL_ATTR_SSL_CA'),
             ]) : [],
         ],
 
@@ -80,28 +80,39 @@ return [
             'strict' => true,
             'engine' => null,
             'options' => extension_loaded('pdo_mysql') ? array_filter([
-                Mysql::ATTR_SSL_CA => env('MYSQL_ATTR_SSL_CA'),
+                (PHP_VERSION_ID >= 80400 ? Mysql::ATTR_SSL_CA : PDO::MYSQL_ATTR_SSL_CA) => env('MYSQL_ATTR_SSL_CA'),
             ]) : [],
         ],
 
-        'pgsql' => [
-            'driver' => 'pgsql',
-            // The runtime login (NOINHERIT). All access goes through App\Database\Db.
+        'onehealth' => [
+            // The runtime login: it holds the three runtime roles but none is
+            // active by default, so all access goes through App\Database\Db.
+            // MariaDB 10.11 (Cloudways) or MySQL 8.0.
+            'driver' => env('DB_CONNECTION', 'mariadb') === 'mysql' ? 'mysql' : 'mariadb',
             'url' => env('DATABASE_URL', env('DB_URL')),
             'host' => env('DB_HOST', '127.0.0.1'),
-            'port' => env('DB_PORT', '5432'),
-            'database' => env('DB_DATABASE', 'laravel'),
-            'username' => env('DB_USERNAME', 'root'),
+            'port' => env('DB_PORT', '3306'),
+            'database' => env('DB_DATABASE', 'onehealth'),
+            'username' => env('DB_USERNAME', 'onehealth_app'),
             'password' => env('DB_PASSWORD', ''),
-            'charset' => env('DB_CHARSET', 'utf8'),
+            'unix_socket' => env('DB_SOCKET', ''),
+            'charset' => 'utf8mb4',
+            'collation' => null,
             'prefix' => '',
             'prefix_indexes' => true,
-            'search_path' => 'public',
-            'sslmode' => env('DB_SSLMODE', 'prefer'),
-            'timezone' => 'UTC',
-            'application_name' => 'onehealth',
-            // No server-side prepared statements: valid behind PgBouncer/Neon transaction pooling.
-            'options' => [PDO::ATTR_EMULATE_PREPARES => true],
+            'strict' => true,
+            'engine' => null,
+            'timezone' => '+00:00',
+            'isolation_level' => 'READ COMMITTED',
+            // FOUND_ROWS: an UPDATE reports the rows it matched, as PostgreSQL
+            // does, not only the rows whose values changed.
+            'options' => extension_loaded('pdo_mysql') ? array_filter([
+                (PHP_VERSION_ID >= 80400 ? Mysql::ATTR_SSL_CA : PDO::MYSQL_ATTR_SSL_CA) => env('MYSQL_ATTR_SSL_CA'),
+            ]) + [
+                PDO::ATTR_EMULATE_PREPARES => false,
+                PDO::ATTR_STRINGIFY_FETCHES => false,
+                (PHP_VERSION_ID >= 80400 ? Mysql::ATTR_FOUND_ROWS : PDO::MYSQL_ATTR_FOUND_ROWS) => true,
+            ] : [],
         ],
 
         'sqlsrv' => [
