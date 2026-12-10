@@ -60,6 +60,7 @@ only by root. Keep copies off the server on encrypted storage.
 ```ini
 [mariadbd]
 bind-address = 127.0.0.1
+skip-name-resolve = ON
 ssl_ca = /etc/mysql/ssl/ca.pem
 ssl_cert = /etc/mysql/ssl/server-cert.pem
 ssl_key = /etc/mysql/ssl/server-key.pem

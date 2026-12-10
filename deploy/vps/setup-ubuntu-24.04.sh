@@ -63,6 +63,8 @@ db_security() {
   cat > /etc/mysql/mariadb.conf.d/90-onehealth-security.cnf <<CNF
 [mariadbd]
 bind-address = 127.0.0.1
+# Match logins by IP: without this, 127.0.0.1 resolves to 'localhost' and the @'127.0.0.1' logins are refused.
+skip-name-resolve = ON
 # TLS: every TCP connection must be encrypted (the local socket is root-only administration).
 ssl_ca = $ssl/ca.pem
 ssl_cert = $ssl/server-cert.pem
