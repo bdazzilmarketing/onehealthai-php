@@ -10,6 +10,8 @@ setup-ubuntu-24.04.sh base          # packages, firewall, database security; pri
 # add the key to the GitHub repository as a read-only deploy key
 onehealth-setup app [domain]        # code, .env, roles, schema, nginx, HTTPS, cron
 onehealth-setup update              # later deploys: backup, pull main, composer, migrations, caches
+# To install or update from another branch (for example a pull request on a test
+# server), set ONEHEALTH_BRANCH=<branch> for the app and update commands.
 ```
 
 Without a domain the site is served at `<ip-with-dashes>.sslip.io`, which

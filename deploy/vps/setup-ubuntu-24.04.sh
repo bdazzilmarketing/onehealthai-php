@@ -22,6 +22,8 @@ APP_HOME=/srv/onehealth
 APP_DIR=$APP_HOME/app
 FILES_DIR=$APP_HOME/files
 REPO=git@github.com:bdazzilmarketing/onehealthai-php.git
+# Branch to install and update from (a test server can pin a pull request branch).
+BRANCH=${ONEHEALTH_BRANCH:-main}
 DB_NAME=onehealth
 DB_OWNER=onehealth_owner
 DB_HOST=127.0.0.1
@@ -202,9 +204,9 @@ app() {
   ip=$(hostname -I | awk '{print $1}')
   domain=${1:-$(echo "$ip" | tr . -).sslip.io}
 
-  log "Code (branch main)"
+  log "Code (branch $BRANCH)"
   if [ ! -d "$APP_DIR/.git" ]; then
-    sudo -u "$APP_USER" -H git clone --branch main "$REPO" "$APP_DIR"
+    sudo -u "$APP_USER" -H git clone --branch "$BRANCH" "$REPO" "$APP_DIR"
   fi
   as_app "composer install --no-dev --optimize-autoloader --no-interaction"
 
@@ -305,7 +307,7 @@ CRONTAB
 update() {
   log "Backup before update"
   backup_db
-  as_app "git fetch origin main && git reset --hard origin/main"
+  as_app "git fetch origin '$BRANCH' && git reset --hard 'origin/$BRANCH'"
   as_app "composer install --no-dev --optimize-autoloader --no-interaction"
   migrate
   cache
