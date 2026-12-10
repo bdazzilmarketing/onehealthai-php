@@ -88,10 +88,12 @@ CNF
 
 base() {
   log "Packages"
-  export DEBIAN_FRONTEND=noninteractive
-  apt-get update -q
-  apt-get -y -q upgrade
-  apt-get install -y -q nginx mariadb-server git unzip curl ca-certificates cron \
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+  # On a fresh server the first-boot unattended upgrade may hold the apt lock.
+  local apt=(apt-get -o DPkg::Lock::Timeout=900 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
+  "${apt[@]}" update -q
+  "${apt[@]}" -y -q upgrade
+  "${apt[@]}" install -y -q nginx mariadb-server git unzip curl ca-certificates cron \
     "$PHP"-fpm "$PHP"-cli "$PHP"-mysql "$PHP"-mbstring "$PHP"-xml "$PHP"-curl "$PHP"-zip \
     "$PHP"-intl "$PHP"-bcmath "$PHP"-gmp \
     composer certbot python3-certbot-nginx ufw fail2ban unattended-upgrades
