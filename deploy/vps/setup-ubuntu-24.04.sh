@@ -93,7 +93,7 @@ base() {
   local apt=(apt-get -o DPkg::Lock::Timeout=900 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
   "${apt[@]}" update -q
   "${apt[@]}" -y -q upgrade
-  "${apt[@]}" install -y -q nginx mariadb-server git unzip curl ca-certificates cron \
+  "${apt[@]}" install -y -q nginx mariadb-server git unzip curl ca-certificates cron sudo openssl gzip \
     "$PHP"-fpm "$PHP"-cli "$PHP"-mysql "$PHP"-mbstring "$PHP"-xml "$PHP"-curl "$PHP"-zip \
     "$PHP"-intl "$PHP"-bcmath "$PHP"-gmp \
     composer certbot python3-certbot-nginx ufw fail2ban unattended-upgrades
@@ -111,6 +111,7 @@ base() {
   id "$APP_USER" >/dev/null 2>&1 || useradd --system --create-home --home-dir "$APP_HOME" --shell /bin/bash "$APP_USER"
   install -d -o "$APP_USER" -g "$APP_USER" -m 750 "$APP_HOME" "$FILES_DIR"
   usermod -aG "$APP_USER" www-data
+  install -d -o "$APP_USER" -g "$APP_USER" -m 700 "$APP_HOME/.ssh"
   if [ ! -f "$APP_HOME/.ssh/id_ed25519" ]; then
     sudo -u "$APP_USER" -H ssh-keygen -q -t ed25519 -N '' -C "onehealth-deploy@$(hostname)" -f "$APP_HOME/.ssh/id_ed25519"
   fi
@@ -184,10 +185,11 @@ migrate() {
 }
 
 cache() {
-  as_app "$PHP artisan config:cache && $PHP artisan route:cache && $PHP artisan view:cache"
+  as_app "$PHP artisan config:cache && $PHP artisan route:cache"
 }
 
 backup_db() {
+  umask 077
   install -d -m 700 /var/backups/onehealth
   mariadb-dump --defaults-extra-file="$OWNER_CNF" --single-transaction --routines --triggers "$DB_NAME" \
     | gzip > "/var/backups/onehealth/$DB_NAME-$(date +%Y%m%d-%H%M%S).sql.gz"
