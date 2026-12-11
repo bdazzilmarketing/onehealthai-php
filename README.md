@@ -24,7 +24,7 @@ roles, views and stored procedures instead
 | Web pages: the original React screens, served by Laravel (`frontend/`, `App\Http\Controllers\WebController`) | Done |
 | Browser security headers, same-origin rule for `/api/fn/*` | Done |
 
-Deployment: [docs/deploy-cloudways.md](docs/deploy-cloudways.md).
+Deployment: [docs/deploy-vps.md](docs/deploy-vps.md) (single Ubuntu 24.04 server, including database security settings).
 
 ## Database
 
