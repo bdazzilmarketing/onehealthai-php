@@ -14,6 +14,21 @@ onehealth-setup update              # later deploys: backup, pull main, composer
 # server), set ONEHEALTH_BRANCH=<branch> for the app and update commands.
 ```
 
+### Installing from the release package (no GitHub access)
+
+```sh
+apt-get update && apt-get install -y unzip
+unzip onehealth-ai-php-<version>.zip -d /tmp/onehealth
+bash /tmp/onehealth/deploy/vps/setup-ubuntu-24.04.sh base    # ignore the deploy key it prints
+install -d /srv/onehealth/app && cp -a /tmp/onehealth/. /srv/onehealth/app/
+onehealth-setup app your.domain.example                      # finds the unpacked code, skips git
+```
+
+For a later release, unpack it over `/srv/onehealth/app` (the `.env` there is
+kept) and run `onehealth-setup update`. `composer install` downloads the PHP
+libraries from packagist.org, so the server needs outbound HTTPS during
+install and update.
+
 Without a domain the site is served at `<ip-with-dashes>.sslip.io`, which
 resolves to the server without a DNS change. For a real domain, point its A
 record at the server first and pass it to `app`.

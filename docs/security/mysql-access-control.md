@@ -2,7 +2,7 @@
 
 One Health AI first ran on PostgreSQL, where row-level security (RLS)
 decided, row by row, what each signed-in user could read or change. The
-application now runs on **MariaDB 10.11** (the Cloudways server) and also
+application now runs on **MariaDB 10.11** and also
 works on **MySQL 8.0**. Neither has row-level security, so the same rules are
 enforced by other database features. This document maps every PostgreSQL
 policy, function and trigger to what replaces it, and names the automated
@@ -26,7 +26,7 @@ The original PostgreSQL migrations are kept unchanged, for reference, in
 | Owner role `onehealth_owner` | The migration login named in `MIGRATION_DATABASE_URL`. It owns (defines) every view and procedure and is never used by the web application. |
 
 No stored functions and no triggers are used: on a server with binary logging
-(Cloudways) creating them needs the `SUPER` privilege, which a hosted
+(common on hosted servers) creating them needs the `SUPER` privilege, which a hosted
 database login does not have. Views and procedures need neither.
 
 ## How a request reaches data

@@ -3,8 +3,10 @@
 # (nginx, PHP 8.3, MariaDB 10.11), run as root.
 #
 #   setup-ubuntu-24.04.sh base           packages, firewall, users, database roles; prints the deploy key
-#   setup-ubuntu-24.04.sh app [domain]   clone main, .env, migrations, nginx, HTTPS, cron, backups
-#   setup-ubuntu-24.04.sh update         pull main, composer, migrations (after a backup), caches
+#   setup-ubuntu-24.04.sh app [domain]   code (git clone, or a release package unpacked in
+#                                        /srv/onehealth/app), .env, migrations, nginx, HTTPS, cron, backups
+#   setup-ubuntu-24.04.sh update         pull (or a newly unpacked release), composer, migrations
+#                                        (after a backup), caches
 #
 # The domain defaults to <ip-with-dashes>.sslip.io, which resolves to the server
 # without any DNS change. Secrets are generated here and only stored in
@@ -204,8 +206,11 @@ app() {
   ip=$(hostname -I | awk '{print $1}')
   domain=${1:-$(echo "$ip" | tr . -).sslip.io}
 
-  log "Code (branch $BRANCH)"
-  if [ ! -d "$APP_DIR/.git" ]; then
+  if [ -f "$APP_DIR/artisan" ] && [ ! -d "$APP_DIR/.git" ]; then
+    log "Code (release package already unpacked in $APP_DIR)"
+    chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+  elif [ ! -d "$APP_DIR/.git" ]; then
+    log "Code (branch $BRANCH)"
     sudo -u "$APP_USER" -H git clone --branch "$BRANCH" "$REPO" "$APP_DIR"
   fi
   as_app "composer install --no-dev --optimize-autoloader --no-interaction"
@@ -307,7 +312,12 @@ CRONTAB
 update() {
   log "Backup before update"
   backup_db
-  as_app "git fetch origin '$BRANCH' && git reset --hard 'origin/$BRANCH'"
+  if [ -d "$APP_DIR/.git" ]; then
+    as_app "git fetch origin '$BRANCH' && git reset --hard 'origin/$BRANCH'"
+  else
+    # Release package install: the new release was unpacked over $APP_DIR (keeping .env).
+    chown -R "$APP_USER:$APP_USER" "$APP_DIR"
+  fi
   as_app "composer install --no-dev --optimize-autoloader --no-interaction"
   migrate
   cache
