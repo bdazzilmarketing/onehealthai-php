@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, Outlet } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -58,7 +58,13 @@ export const Route = createFileRoute("/adminpanel")({
 function AdminPanel() {
   const queryClient = useQueryClient();
   const session = authClient.useSession();
-  const signedIn = session.isPending ? null : Boolean(session.data);
+  // better-auth marks a signed-out session as pending again whenever it refetches
+  // (for example right after the password step of a two-step sign-in). Show the
+  // placeholder only until the first answer, so the sign-in form stays mounted and
+  // keeps its authenticator-code step.
+  const resolved = useRef(false);
+  if (!session.isPending) resolved.current = true;
+  const signedIn = !resolved.current ? null : Boolean(session.data);
 
   if (signedIn === null) {
     return (
