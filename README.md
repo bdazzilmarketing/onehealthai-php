@@ -76,6 +76,10 @@ rate limits). Only the endpoints the admin portal uses are reachable.
   Argon2id at that user's next sign-in.
 - The caller's address (rate limiting, session records) comes only from the
   trusted resolver configured by `TRUSTED_PROXY_MODE`.
+- Calculator submissions (`calculateEstimate`) are limited per caller to 5 a
+  minute and 20 an hour (`App\Http\Support\EstimateRateLimit`, counted in the
+  cache). Callers without a verified address share one bucket of 20 a minute
+  and 100 an hour, so set `TRUSTED_PROXY_MODE` to match the ingress.
 
 ## Calculator
 
