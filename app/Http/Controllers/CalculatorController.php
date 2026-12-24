@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Calculator\CalculatorService;
 use App\Calculator\Selection;
+use App\Http\Support\ClientIp;
+use App\Http\Support\EstimateRateLimit;
 use App\Http\Support\RawCookies;
 use App\Http\Support\ServerFn;
 use App\Leads\Lead;
@@ -31,8 +33,20 @@ final class CalculatorController
      * background) internal PDF + sales email. Nothing is calculated, stored or
      * delivered until the lead validates.
      */
-    public function estimate(Request $request, CalculatorService $calculator, LeadSessions $leads, Submissions $submissions, SalesReportStarter $reports): Response
+    public function estimate(Request $request, CalculatorService $calculator, LeadSessions $leads, Submissions $submissions, SalesReportStarter $reports, EstimateRateLimit $limit): Response
     {
+        $clientIp = ClientIp::resolveWithSource(
+            $request->server->get('REMOTE_ADDR'),
+            fn (string $name) => $request->headers->get($name),
+        )['ip'];
+        $retryAfter = $limit->attempt($clientIp);
+        if ($retryAfter !== null) {
+            $response = ServerFn::json(['message' => EstimateRateLimit::MESSAGE], 429);
+            $response->headers->set('Retry-After', (string) $retryAfter);
+
+            return $response;
+        }
+
         $sessionId = null;
         $response = ServerFn::respond(function () use ($request, $calculator, $leads, $submissions, $reports, &$sessionId) {
             $raw = json_decode($request->getContent(), true);

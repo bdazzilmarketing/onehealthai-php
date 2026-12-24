@@ -24,7 +24,7 @@ final class WebTest extends TestCase
             // Pages keep no server-side state.
             $this->assertSame([], $response->headers->getCookies(), $page);
         }
-        foreach (['/nope', '/adminpanel/nope', '/calculator/x', '/.env', '/adminpanel/submissions/a/b'] as $unknown) {
+        foreach (['/robots.txt', '/nope', '/adminpanel/nope', '/calculator/x', '/.env', '/adminpanel/submissions/a/b'] as $unknown) {
             $this->assertSame($shell, $this->get($unknown)->assertStatus(404)->getContent(), $unknown);
         }
         // Nothing under /api/ ever answers a page.
