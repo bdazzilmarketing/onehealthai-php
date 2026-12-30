@@ -11,14 +11,16 @@ use Symfony\Component\HttpFoundation\Response;
  * src/lib/security-headers.ts).
  *
  * script-src keeps 'unsafe-inline' because the page shell carries inline
- * start-up scripts. Everything else is same-origin only, apart from the
- * Google Fonts stylesheet and font files. A header the route already set (for
- * example a stricter one on file downloads) is left as it is.
+ * start-up scripts. Everything else is same-origin only (fonts are served from
+ * this site). A header the route already set (for example a stricter one on
+ * file downloads) is left as it is, except Referrer-Policy: password and invite
+ * links carry one-time tokens, so the page address must never reach another
+ * site, and that header is always set here.
  */
 final class SecurityHeaders
 {
     public const CONTENT_SECURITY_POLICY = "default-src 'self'; script-src 'self' 'unsafe-inline'; "
-        ."style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; "
+        ."style-src 'self' 'unsafe-inline'; font-src 'self' data:; "
         ."img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; "
         ."base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
 
@@ -36,7 +38,7 @@ final class SecurityHeaders
     {
         $response = $next($request);
         foreach (self::HEADERS as $name => $value) {
-            if (! $response->headers->has($name)) {
+            if ($name === 'referrer-policy' || ! $response->headers->has($name)) {
                 $response->headers->set($name, $value);
             }
         }

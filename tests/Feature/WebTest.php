@@ -43,18 +43,44 @@ final class WebTest extends TestCase
             $this->assertFileExists(public_path(ltrim($asset, '/')), $asset);
         }
         $this->assertFileExists(public_path('favicon.png'));
-        // Scripts and connections stay on this site; only the Google Fonts stylesheet is external.
-        preg_match_all('#(?:src|href)="(https?://[^"]+)"#', $shell, $external);
-        foreach ($external[1] as $url) {
-            $this->assertMatchesRegularExpression('#^https://fonts\.(googleapis|gstatic)\.com#', $url);
+        // Nothing is loaded from another site (client finding 7: a third-party font
+        // request received the password link, token included, as its Referer).
+        $this->assertDoesNotMatchRegularExpression('#(?:src|href)="https?://#', $shell);
+        $this->assertStringContainsString('<meta name="referrer" content="strict-origin-when-cross-origin"/>', $shell);
+        preg_match_all('#url\((/assets/[^)]+\.woff2)\)#', file_get_contents(public_path(ltrim(self::stylesheet($shell), '/'))), $fonts);
+        $this->assertNotEmpty($fonts[1]);
+        foreach ($fonts[1] as $font) {
+            $this->assertFileExists(public_path(ltrim($font, '/')), $font);
         }
+    }
+
+    private static function stylesheet(string $shell): string
+    {
+        preg_match('#<link rel="stylesheet" href="(/assets/[^"]+\.css)"#', $shell, $match);
+
+        return $match[1];
+    }
+
+    public function test_no_cross_origin_reads_are_allowed(): void
+    {
+        // Client finding 6: the framework's default CORS answered Access-Control-Allow-Origin: *.
+        foreach (['/api/health', '/api/fn/getCalculatorCatalog', '/api/auth/get-session', '/'] as $uri) {
+            $response = $this->get($uri, ['Origin' => 'https://evil.test', 'Sec-Fetch-Site' => 'same-origin']);
+            $this->assertNull($response->headers->get('Access-Control-Allow-Origin'), $uri);
+            $this->assertNull($response->headers->get('Access-Control-Allow-Credentials'), $uri);
+        }
+        $preflight = $this->call('OPTIONS', '/api/fn/calculateEstimate', [], [], [], [
+            'HTTP_ORIGIN' => 'https://evil.test', 'HTTP_ACCESS_CONTROL_REQUEST_METHOD' => 'POST',
+        ]);
+        $this->assertNull($preflight->headers->get('Access-Control-Allow-Origin'));
+        $this->assertNull($preflight->headers->get('Access-Control-Allow-Methods'));
     }
 
     public function test_every_answer_carries_the_security_headers(): void
     {
         $this->assertSame(
-            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-            ."font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; "
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+            ."font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; worker-src 'self' blob:; "
             ."object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
             SecurityHeaders::CONTENT_SECURITY_POLICY,
         );
@@ -65,6 +91,9 @@ final class WebTest extends TestCase
             }
         }
         $this->assertSame('DENY', $this->get('/')->headers->get('X-Frame-Options'));
+        // Referrer-Policy is always this site's own, even over one a route set.
+        \Illuminate\Support\Facades\Route::get('/__weak-referrer', fn () => response('x', 200, ['Referrer-Policy' => 'no-referrer-when-downgrade']));
+        $this->assertSame('strict-origin-when-cross-origin', $this->get('/__weak-referrer')->headers->get('Referrer-Policy'));
         $this->assertSame('max-age=31536000; includeSubDomains', $this->get('/')->headers->get('Strict-Transport-Security'));
     }
 

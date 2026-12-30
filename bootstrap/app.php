@@ -21,6 +21,9 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias(['staff' => RequireStaff::class, 'same-origin' => SameOriginOnly::class]);
         // Pages keep no server-side state: no framework session or cookies.
         $middleware->group('web', []);
+        // Same-origin application: no cross-origin reads, so the framework's
+        // default CORS handling (Access-Control-Allow-Origin: *) is removed.
+        $middleware->remove(\Illuminate\Http\Middleware\HandleCors::class);
         // Outermost, so error answers carry the headers too.
         $middleware->prepend(SecurityHeaders::class);
     })
