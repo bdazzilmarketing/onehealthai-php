@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link, Navigate, Outlet, useLocation } from "@tanstack/react-router";
+import { createFileRoute, Link, Navigate, Outlet, useMatches } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -254,7 +254,11 @@ function AdminLogin() {
 
 function AdminShell({ onSignOut }: { onSignOut: () => void }) {
   const fetchSession = useServerFn(getSession);
-  const { pathname } = useLocation();
+  // Read the rendered matches, not the location: right after a redirect the location
+  // already shows the new page while the old page's match is still rendered.
+  const onSubmissionsPage = useMatches({
+    select: (matches) => matches.some((match) => match.routeId.startsWith("/adminpanel/submissions")),
+  });
   const { data, isLoading } = useQuery({
     queryKey: ["admin-session"],
     queryFn: () => fetchSession(),
@@ -293,7 +297,7 @@ function AdminShell({ onSignOut }: { onSignOut: () => void }) {
   }
 
   // The Sales team sees only the submissions pages; the server refuses everything else.
-  if (data.sales && !pathname.startsWith("/adminpanel/submissions")) {
+  if (data.sales && !onSubmissionsPage) {
     return <Navigate to="/adminpanel/submissions" replace />;
   }
 
