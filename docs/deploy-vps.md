@@ -36,6 +36,8 @@ For a later release, remove the old `vendor/` and unpack the new package over
 ```sh
 unzip onehealth-ai-php-<version>.zip -d /tmp/onehealth-new
 rm -rf /srv/onehealth/app/vendor && cp -a /tmp/onehealth-new/. /srv/onehealth/app/
+# Keep the installed helper in step with the release (an older copy runs composer instead).
+install -m 750 /srv/onehealth/app/deploy/vps/setup-ubuntu-24.04.sh /usr/local/sbin/onehealth-setup
 onehealth-setup update
 ```
 
