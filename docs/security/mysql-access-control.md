@@ -103,6 +103,19 @@ Where PostgreSQL combined several SELECT policies on one table (for example
 6 and 21 on the audit log), one read view admits the union of their users,
 exactly as PostgreSQL combined permissive policies.
 
+## Sales role (added after the port)
+
+Migration `0005_sales_role.sql` adds `sales` to `user_roles.role`. It is not
+part of the original 44 policies and is deliberately left out of every
+`staff_read_*` and `staff_write_*` view, so the database refuses all staff
+tables to a Sales-only user (`SecurityPolicyTest` runs every policy for it).
+In the Admin Portal, `Roles::requireSubmissionViewer` lets Sales list and open
+calculator submissions and open or download their internal reports; those reads
+run in the service context, as they do for the other portal roles. Every other
+endpoint, and every change, is refused (`AdminTest`). Only a Super Admin can
+create a Sales user. By default Sales must use two-step sign-in
+(`AUTH_MFA_REQUIRED_ROLES` defaults to `super_admin,admin,sales`).
+
 ## Functions and triggers
 
 | Original | Replacement | Who may run it | Tests |

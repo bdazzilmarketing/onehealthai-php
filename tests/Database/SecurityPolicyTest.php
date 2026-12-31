@@ -24,7 +24,8 @@ final class SecurityPolicyTest extends TestCase
 
     private const MANAGERS = ['admin', 'super_admin'];
 
-    private const STAFF = ['admin', 'super_admin', 'security_auditor', 'none'];
+    // Sales reads submissions only through the PHP service context: every staff view refuses it.
+    private const STAFF = ['admin', 'super_admin', 'security_auditor', 'sales', 'none'];
 
     private static TestDatabase $database;
 
@@ -334,7 +335,7 @@ final class SecurityPolicyTest extends TestCase
         $all = array_values(array_unique(self::$owner->query("select {$column} from `{$table}`")->fetchAll(PDO::FETCH_COLUMN)));
         $seen = fn (string $role) => array_values(array_unique(array_column(self::as($role, fn (Tx $tx) => $tx->select("select {$column} from staff_read_{$table}")), $column)));
         $this->assertEqualsCanonicalizing($all, $seen('super_admin'));
-        foreach (['admin', 'security_auditor', 'none'] as $role) {
+        foreach (['admin', 'security_auditor', 'sales', 'none'] as $role) {
             $this->assertSame($table === 'user_roles' && $role === 'none' ? [] : [self::$users[$role]], $seen($role), "{$role} reading {$table}");
         }
     }
@@ -362,7 +363,7 @@ final class SecurityPolicyTest extends TestCase
 
     private function checkOwnRoles(): void
     {
-        foreach (['admin', 'security_auditor'] as $role) {
+        foreach (['admin', 'security_auditor', 'sales'] as $role) {
             $rows = self::as($role, fn (Tx $tx) => $tx->select('select user_id, role from staff_read_user_roles'));
             $this->assertSame([['user_id' => self::$users[$role], 'role' => $role]], $rows);
         }

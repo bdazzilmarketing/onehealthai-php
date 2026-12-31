@@ -82,7 +82,7 @@ final class SystemController
             return $text('Unauthorized', 401);
         }
         try {
-            Roles::requireAdminViewer(new UserScope($db, $user['id']), $user['id']);
+            Roles::requireSubmissionViewer(new UserScope($db, $user['id']), $user['id']);
         } catch (\Throwable) {
             return $text('Forbidden', 403);
         }

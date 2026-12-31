@@ -29,6 +29,11 @@ final class Roles
         return self::check($db, 'is_security_auditor', [$userId]);
     }
 
+    public static function isSales(UserScope $db, string $userId): bool
+    {
+        return self::check($db, 'has_role', [$userId, 'sales']);
+    }
+
     public static function requireAdmin(UserScope $db, string $userId): void
     {
         if (! self::isUserAdmin($db, $userId)) {
@@ -43,6 +48,20 @@ final class Roles
             return;
         }
         if (! self::isSecurityAuditor($db, $userId)) {
+            throw new AppError('Forbidden: administrator role required');
+        }
+    }
+
+    /**
+     * Read-only access to calculator submissions and their reports: any admin
+     * viewer or the Sales team. Never use for mutations.
+     */
+    public static function requireSubmissionViewer(UserScope $db, string $userId): void
+    {
+        if (self::isUserAdmin($db, $userId) || self::isSecurityAuditor($db, $userId)) {
+            return;
+        }
+        if (! self::isSales($db, $userId)) {
             throw new AppError('Forbidden: administrator role required');
         }
     }

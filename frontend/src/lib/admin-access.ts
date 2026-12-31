@@ -13,5 +13,6 @@ export function useAdminAccess() {
   return {
     readOnly: data?.readOnly ?? true,
     superAdmin: data?.superAdmin ?? false,
+    sales: data?.sales ?? false,
   };
 }
