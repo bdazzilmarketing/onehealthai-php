@@ -20,6 +20,8 @@ $names = [
     'EMAIL_DRIVER', 'EMAIL_FROM', 'EMAIL_ALLOWED_RECIPIENTS', 'CONTACT_FORM_RECIPIENT',
     'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_SECURE',
     'GRAPH_TENANT_ID', 'GRAPH_CLIENT_ID', 'GRAPH_CLIENT_SECRET', 'GRAPH_SENDER',
+    // Cloudflare Turnstile bot check on the public forms
+    'TURNSTILE_SITE_KEY', 'TURNSTILE_SECRET_KEY', 'TURNSTILE_HOSTNAMES',
     // AI assistant: usage-limit hashing and optional content-free QA diagnostics
     'AI_QUOTA_HASH_SECRET', 'AI_QA_DIAGNOSTICS_TOKEN', 'AI_QA_DIAGNOSTICS_EXPIRES_AT',
     // Database schema installation (console only)

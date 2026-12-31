@@ -6,13 +6,20 @@ use App\Contact\ContactRequests;
 use App\Http\Support\ClientIp;
 use App\Http\Support\ContactRateLimit;
 use App\Http\Support\ServerFn;
+use App\Security\Turnstile;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
 /** The "Get in touch" form on the home page. */
 final class ContactController
 {
-    public function submit(Request $request, ContactRequests $contacts, ContactRateLimit $limit): Response
+    /** The public Turnstile site key for the browser (null while the check is off). */
+    public function turnstileConfig(Turnstile $turnstile): Response
+    {
+        return ServerFn::json(['siteKey' => $turnstile->siteKey()]);
+    }
+
+    public function submit(Request $request, ContactRequests $contacts, ContactRateLimit $limit, Turnstile $turnstile): Response
     {
         $clientIp = ClientIp::resolveWithSource(
             $request->server->get('REMOTE_ADDR'),
@@ -26,10 +33,12 @@ final class ContactController
             return $response;
         }
 
-        return ServerFn::respond(function () use ($request, $contacts) {
-            $raw = json_decode($request->getContent(), true);
+        $raw = json_decode($request->getContent(), true);
+        $raw = is_array($raw) ? $raw : [];
+        if (! $turnstile->passes($raw['turnstileToken'] ?? null, 'contact', $clientIp)) {
+            return ServerFn::json(['message' => Turnstile::MESSAGE], 403);
+        }
 
-            return $contacts->submit(is_array($raw) ? $raw : []);
-        });
+        return ServerFn::respond(fn () => $contacts->submit($raw));
     }
 }

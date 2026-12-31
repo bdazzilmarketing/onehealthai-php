@@ -28,13 +28,15 @@ interface LeadFormProps {
   onChange: (next: LeadInput) => void;
   onSubmit: () => void;
   onBack: () => void;
+  /** Shown above the buttons (the security check). */
+  beforeActions?: React.ReactNode;
 }
 
 /**
  * Final gate before the estimate. Purely presentational: the parent owns the
  * lead values (so they survive Back navigation) and the server owns validation.
  */
-export function LeadForm({ values, errors, pending, onChange, onSubmit, onBack }: LeadFormProps) {
+export function LeadForm({ values, errors, pending, onChange, onSubmit, onBack, beforeActions }: LeadFormProps) {
   return (
     <Panel as="div">
       <PanelHeader
@@ -67,6 +69,8 @@ export function LeadForm({ values, errors, pending, onChange, onSubmit, onBack }
             </FormField>
           ))}
         </div>
+
+        {beforeActions ? <div className="mt-8">{beforeActions}</div> : null}
 
         <div className="mt-10 flex flex-wrap items-center justify-between gap-4 border-t border-white/12 pt-8">
           <SecondaryButton type="button" onClick={onBack} disabled={pending}>

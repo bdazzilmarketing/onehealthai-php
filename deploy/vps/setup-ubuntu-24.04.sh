@@ -176,6 +176,9 @@ SMTP_USER=
 SMTP_PASSWORD=
 # Home page "Get in touch" form: who receives the requests (empty: the form shows "not available").
 CONTACT_FORM_RECIPIENT=
+# Cloudflare Turnstile keys for the calculator and contact form (both empty: check off).
+TURNSTILE_SITE_KEY=
+TURNSTILE_SECRET_KEY=
 CRON_SECRET=$(openssl rand -hex 32)
 OPENAI_API_KEY=
 AI_QUOTA_HASH_SECRET=$(secret)
