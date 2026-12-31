@@ -5,7 +5,7 @@
 #   setup-ubuntu-24.04.sh base           packages, firewall, users, database roles; prints the deploy key
 #   setup-ubuntu-24.04.sh app [domain]   code (git clone, or a release package unpacked in
 #                                        /srv/onehealth/app), .env, migrations, nginx, HTTPS, cron, backups
-#   setup-ubuntu-24.04.sh update         pull (or a newly unpacked release), composer, migrations
+#   setup-ubuntu-24.04.sh update         pull (or a newly unpacked release), PHP libraries, migrations
 #                                        (after a backup), caches
 #
 # The domain defaults to <ip-with-dashes>.sslip.io, which resolves to the server
@@ -190,6 +190,17 @@ migrate() {
     bash -c "cd '$APP_DIR' && $PHP artisan onehealth:migrate"
 }
 
+# PHP libraries. A release package ships vendor/ ready to run (no outbound
+# access needed); a git checkout installs it with composer.
+php_deps() {
+  if [ -f "$APP_DIR/VERSION" ] && [ -f "$APP_DIR/vendor/autoload.php" ]; then
+    log "PHP libraries (bundled vendor/ from the release package)"
+    chown -R "$APP_USER:$APP_USER" "$APP_DIR/vendor"
+  else
+    as_app "composer install --no-dev --optimize-autoloader --no-interaction"
+  fi
+}
+
 cache() {
   as_app "$PHP artisan config:cache && $PHP artisan route:cache"
 }
@@ -213,7 +224,7 @@ app() {
     log "Code (branch $BRANCH)"
     sudo -u "$APP_USER" -H git clone --branch "$BRANCH" "$REPO" "$APP_DIR"
   fi
-  as_app "composer install --no-dev --optimize-autoloader --no-interaction"
+  php_deps
 
   log "Runtime login and roles (DB_ROLE_PREFIX=$ROLE_PREFIX)"
   local app_pw
@@ -318,7 +329,7 @@ update() {
     # Release package install: the new release was unpacked over $APP_DIR (keeping .env).
     chown -R "$APP_USER:$APP_USER" "$APP_DIR"
   fi
-  as_app "composer install --no-dev --optimize-autoloader --no-interaction"
+  php_deps
   migrate
   cache
   systemctl reload php8.3-fpm

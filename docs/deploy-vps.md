@@ -24,10 +24,20 @@ install -d /srv/onehealth/app && cp -a /tmp/onehealth/. /srv/onehealth/app/
 onehealth-setup app your.domain.example                      # finds the unpacked code, skips git
 ```
 
-For a later release, unpack it over `/srv/onehealth/app` (the `.env` there is
-kept) and run `onehealth-setup update`. `composer install` downloads the PHP
-libraries from packagist.org, so the server needs outbound HTTPS during
-install and update.
+The release package includes `vendor/` (the PHP libraries, at the versions in
+`composer.lock`), so installing it needs no outbound access and the library
+code can be reviewed before it runs. `app` and `update` use the bundled
+`vendor/` when `VERSION` is present; a git checkout runs `composer install`.
+
+For a later release, remove the old `vendor/` and unpack the new package over
+`/srv/onehealth/app` (the `.env` there is kept), then run
+`onehealth-setup update`:
+
+```sh
+unzip onehealth-ai-php-<version>.zip -d /tmp/onehealth-new
+rm -rf /srv/onehealth/app/vendor && cp -a /tmp/onehealth-new/. /srv/onehealth/app/
+onehealth-setup update
+```
 
 Without a domain the site is served at `<ip-with-dashes>.sslip.io`, which
 resolves to the server without a DNS change. For a real domain, point its A
