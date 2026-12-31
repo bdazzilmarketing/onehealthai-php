@@ -48,7 +48,10 @@ Secrets are generated on the server and stored only in
 (the migration login). Nobody needs to see them. Fill in the email and OpenAI
 settings in `.env` afterwards, and `CONTACT_FORM_RECIPIENT` (the address that
 receives the home page "Get in touch" requests; add the line if an older
-`.env` lacks it), then run
+`.env` lacks it) and the Cloudflare Turnstile keys `TURNSTILE_SITE_KEY` and
+`TURNSTILE_SECRET_KEY` (the bot check on the calculator and contact form; it
+stays off while both are empty, and needs outbound HTTPS to
+`challenges.cloudflare.com`), then run
 `sudo -u onehealth php8.3 /srv/onehealth/app/artisan config:cache`.
 
 First account:

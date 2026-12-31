@@ -19,6 +19,8 @@ Route::middleware('same-origin')->group(function () {
     Route::post('/fn/calculateEstimate', [CalculatorController::class, 'estimate']);
     // Home page "Get in touch" form: emailed to CONTACT_FORM_RECIPIENT, nothing stored.
     Route::post('/fn/submitContactForm', [ContactController::class, 'submit']);
+    // Cloudflare Turnstile site key for the calculator and contact forms (public by design).
+    Route::get('/fn/getTurnstileConfig', [ContactController::class, 'turnstileConfig']);
 
     // AI assistant. The visitor is identified by a signed cookie; limits are enforced in the database.
     Route::get('/fn/getAiAvailability', [AiController::class, 'getAiAvailability']);

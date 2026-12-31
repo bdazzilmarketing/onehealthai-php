@@ -154,6 +154,8 @@ text. `tests/Unit/ReportParityTest.php` checks both against output recorded from
 | `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_SECRET`, `GRAPH_SENDER` | `graph`: Microsoft Graph with the Mail.Send application permission |
 | `EMAIL_ALLOWED_RECIPIENTS` | Staging: only these addresses or `@domain` entries can receive mail |
 | `CONTACT_FORM_RECIPIENT` | Who receives the home page "Get in touch" requests (Reply-To is the visitor; limited to 3 a minute and 10 an hour per caller). Unset: the form answers that it is not available |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile on the calculator and the "Get in touch" form. Both empty: off. Either set: on, and a form without a valid token is refused (403). The browser and the server must reach `https://challenges.cloudflare.com`; the security headers then allow it for scripts and frames |
+| `TURNSTILE_HOSTNAMES` | Optional, comma-separated hostnames a token may come from. Default: the host of `PUBLIC_SITE_URL` |
 
 ## Scheduled jobs and health checks
 

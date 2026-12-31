@@ -11,6 +11,7 @@ use App\Http\Support\ServerFn;
 use App\Leads\Lead;
 use App\Leads\LeadSessions;
 use App\Reports\SalesReportStarter;
+use App\Security\Turnstile;
 use App\Submissions\Submissions;
 use App\Support\AppError;
 use Illuminate\Http\Request;
@@ -33,7 +34,7 @@ final class CalculatorController
      * background) internal PDF + sales email. Nothing is calculated, stored or
      * delivered until the lead validates.
      */
-    public function estimate(Request $request, CalculatorService $calculator, LeadSessions $leads, Submissions $submissions, SalesReportStarter $reports, EstimateRateLimit $limit): Response
+    public function estimate(Request $request, CalculatorService $calculator, LeadSessions $leads, Submissions $submissions, SalesReportStarter $reports, EstimateRateLimit $limit, Turnstile $turnstile): Response
     {
         $clientIp = ClientIp::resolveWithSource(
             $request->server->get('REMOTE_ADDR'),
@@ -45,6 +46,10 @@ final class CalculatorController
             $response->headers->set('Retry-After', (string) $retryAfter);
 
             return $response;
+        }
+        $body = json_decode($request->getContent(), true);
+        if (! $turnstile->passes(is_array($body) ? ($body['turnstileToken'] ?? null) : null, 'calculator', $clientIp)) {
+            return ServerFn::json(['message' => Turnstile::MESSAGE], 403);
         }
 
         $sessionId = null;

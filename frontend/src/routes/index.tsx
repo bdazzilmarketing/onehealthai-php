@@ -5,6 +5,7 @@ import oneHealthLogoUrl from "@/assets/onehealth-logo.png";
 import { AiOrb } from "@/components/public/ai-orb";
 import { Arrow, DisplayHeading, PublicPage, Shell } from "@/components/public/ui";
 import { submitContactForm } from "@/lib/contact.functions";
+import { TurnstileWidget, turnstileToken, type TurnstileState } from "@/components/public/turnstile-widget";
 
 
 export const Route = createFileRoute("/")({
@@ -112,6 +113,8 @@ function GetInTouch() {
   const [sent, setSent] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [turnstile, setTurnstile] = useState<TurnstileState>({ status: "loading" });
+  const [turnstileReset, setTurnstileReset] = useState(0);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -124,10 +127,17 @@ function GetInTouch() {
       setError("Please enter a valid email address.");
       return;
     }
+    const check = turnstileToken(turnstile);
+    if (check.error) {
+      setError(check.error);
+      return;
+    }
     setError(null);
     setSending(true);
     try {
-      const result = await submitContactForm({ data: { name: name.trim(), email: email.trim() } });
+      const result = await submitContactForm({
+        data: { name: name.trim(), email: email.trim(), ...(check.token ? { turnstileToken: check.token } : {}) },
+      });
       if (result.ok) {
         setSent(true);
       } else {
@@ -137,6 +147,8 @@ function GetInTouch() {
       setError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
     } finally {
       setSending(false);
+      // Each security-check token works once.
+      setTurnstileReset((n) => n + 1);
     }
   }
 
@@ -199,6 +211,14 @@ function GetInTouch() {
           </button>
         </form>
       )}
+      {!sent ? (
+        <TurnstileWidget
+          action="contact"
+          resetKey={turnstileReset}
+          onChange={setTurnstile}
+          className="mx-auto mt-4 flex max-w-2xl justify-center"
+        />
+      ) : null}
       {!sent && error ? (
         <p role="alert" className="mx-auto mt-4 max-w-2xl text-[0.8125rem] text-white/80">
           {error}
