@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import { loadTurnstileScript, loadTurnstileSiteKey } from "@/lib/turnstile";
+
+export type TurnstileAction = "calculator" | "contact" | "ai" | "signin" | "password" | "account";
 
 export type TurnstileState =
   /** The check is off on this server: send the form without a token. */
@@ -11,15 +13,18 @@ export type TurnstileState =
 
 type Props = {
   /** Which form this is; the server only accepts a token made for the same form. */
-  action: "calculator" | "contact";
+  action: TurnstileAction;
+  /** "interaction-only" keeps the widget hidden unless Cloudflare needs the visitor to act. */
+  appearance?: "always" | "interaction-only" | undefined;
+  theme?: "dark" | "light" | undefined;
   /** Change this number to get a fresh token (each token works once). */
   resetKey: number;
   onChange: (state: TurnstileState) => void;
-  className?: string;
+  className?: string | undefined;
 };
 
 /** Cloudflare Turnstile widget. Renders nothing while the check is off. */
-export function TurnstileWidget({ action, resetKey, onChange, className }: Props) {
+export function TurnstileWidget({ action, appearance = "always", theme = "dark", resetKey, onChange, className }: Props) {
   const container = useRef<HTMLDivElement>(null);
   const widgetId = useRef<string | null>(null);
   const onChangeRef = useRef(onChange);
@@ -43,7 +48,8 @@ export function TurnstileWidget({ action, resetKey, onChange, className }: Props
         widgetId.current = turnstile.render(container.current, {
           sitekey: siteKey,
           action,
-          theme: "dark",
+          theme,
+          appearance,
           size: "flexible",
           callback: (token: string) => onChangeRef.current({ status: "ready", token }),
           "expired-callback": () => onChangeRef.current({ status: "ready", token: null }),
@@ -62,7 +68,7 @@ export function TurnstileWidget({ action, resetKey, onChange, className }: Props
       if (widgetId.current && window.turnstile) window.turnstile.remove(widgetId.current);
       widgetId.current = null;
     };
-  }, [action]);
+  }, [action, appearance, theme]);
 
   useEffect(() => {
     if (resetKey === 0 || !widgetId.current || !window.turnstile) return;
@@ -82,4 +88,57 @@ export function turnstileToken(state: TurnstileState): { token?: string; error?:
     return { error: "The security check could not load. Please refresh the page and try again." };
   }
   return { error: "Please complete the security check first." };
+}
+
+/** The server's answer when the bot check is missing or failed. */
+export const TURNSTILE_REQUIRED = "TURNSTILE_REQUIRED";
+
+/** Must match App\\Security\\Turnstile::MESSAGE on the server. */
+export const TURNSTILE_MESSAGE = "Please complete the security check and try again.";
+
+/**
+ * A Turnstile widget plus its state for one form.
+ * - `required()`: the token for a form that needs a fresh check, or an error to show.
+ * - `optional()`: the token if one is ready (steps that also accept the human pass).
+ * - `done()`: call after each request; a token works once.
+ */
+export function useTurnstile(
+  action: TurnstileAction,
+  options: { appearance?: "always" | "interaction-only"; className?: string; theme?: "dark" | "light" } = {},
+): {
+  widget: ReactNode;
+  required: () => { token?: string; error?: string };
+  optional: () => string | undefined;
+  headers: () => Record<string, string>;
+  done: () => void;
+} {
+  const [state, setState] = useState<TurnstileState>({ status: "loading" });
+  const [resetKey, setResetKey] = useState(0);
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const optional = useCallback(() => {
+    const current = stateRef.current;
+    return current.status === "ready" && current.token ? current.token : undefined;
+  }, []);
+
+  return {
+    widget: (
+      <TurnstileWidget
+        action={action}
+        appearance={options.appearance}
+        theme={options.theme}
+        resetKey={resetKey}
+        onChange={setState}
+        className={options.className}
+      />
+    ),
+    required: () => turnstileToken(stateRef.current),
+    optional,
+    headers: () => {
+      const token = optional();
+      return token ? { "X-Turnstile-Token": token } : {};
+    },
+    done: () => setResetKey((n) => n + 1),
+  };
 }

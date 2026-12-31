@@ -1,0 +1,1 @@
+import{n as e,t}from"./useServerFn-BfUSNwFy.js";import{u as n}from"./admin.functions-DPTViM2b.js";function r(){let r=t(n),{data:i}=e({queryKey:[`admin-session`],queryFn:()=>r()});return{readOnly:i?.readOnly??!0,superAdmin:i?.superAdmin??!1}}export{r as t};

@@ -1,6 +1,8 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
+
+import { TURNSTILE_MESSAGE, useTurnstile } from "@/components/public/turnstile-widget";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -106,8 +108,14 @@ function AiModePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [available, sessionId, restarts]);
 
+  // Cloudflare Turnstile: usually invisible; the first passed check covers the next 30 minutes.
+  const humanCheck = useTurnstile("ai", { appearance: "interaction-only", className: "mt-3" });
+  const humanMessage = (error: Error) =>
+    error.message === TURNSTILE_MESSAGE ? error.message : null;
+
   const turn = useMutation({
-    mutationFn: (message: string) => send({ data: { sessionId, message, plan } }),
+    mutationFn: (message: string) => send({ data: { sessionId, message, plan }, headers: humanCheck.headers() }),
+    onSettled: () => humanCheck.done(),
     onSuccess: (result) => {
       if (!result.ok) {
         toast.error(result.message);
@@ -118,15 +126,17 @@ function AiModePage() {
       setPicker(result.picker ?? null);
       setMessages((prev) => [...prev, { role: "assistant", content: result.reply }]);
     },
-    onError: () =>
+    onError: (error: Error) =>
       toast.error(
-        "The assistant is temporarily unavailable. You can try again or continue using Manual Mode.",
+        humanMessage(error) ??
+          "The assistant is temporarily unavailable. You can try again or continue using Manual Mode.",
       ),
   });
 
   // A clicked card is applied on the server without calling the AI.
   const pick = useMutation({
-    mutationFn: (choice: AiChoice) => choose({ data: { sessionId, choice, plan } }),
+    mutationFn: (choice: AiChoice) => choose({ data: { sessionId, choice, plan }, headers: humanCheck.headers() }),
+    onSettled: () => humanCheck.done(),
     onSuccess: (result) => {
       if (!result.ok) {
         toast.error(result.message);
@@ -142,11 +152,12 @@ function AiModePage() {
         ...(result.reply ? [{ role: "assistant" as const, content: result.reply }] : []),
       ]);
     },
-    onError: () => toast.error("That choice could not be saved. Please try again."),
+    onError: (error: Error) => toast.error(humanMessage(error) ?? "That choice could not be saved. Please try again."),
   });
 
   const handoff = useMutation({
-    mutationFn: () => finalize({ data: { sessionId: sessionId ?? "" } }),
+    mutationFn: () => finalize({ data: { sessionId: sessionId ?? "" }, headers: humanCheck.headers() }),
+    onSettled: () => humanCheck.done(),
     onSuccess: (result) => {
       if (!result.ok || !result.selection) {
         toast.error(result.message ?? "Nothing to hand over yet.");
@@ -155,7 +166,8 @@ function AiModePage() {
       sessionStorage.setItem(AI_PREFILL_STORAGE_KEY, JSON.stringify(result.selection));
       navigate({ to: "/calculator", search: { prefill: "ai" } });
     },
-    onError: () => toast.error("The configuration could not be transferred. Try Manual Mode."),
+    onError: (error: Error) =>
+      toast.error(humanMessage(error) ?? "The configuration could not be transferred. Try Manual Mode."),
   });
 
   function submit() {
@@ -342,6 +354,7 @@ function AiModePage() {
                       <Arrow className="transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 motion-reduce:transition-none" />
                     </button>
                   </div>
+                  {humanCheck.widget}
                   <div className="mt-3 flex flex-wrap items-center gap-x-6 gap-y-2 text-[0.8125rem] text-white/50">
                     <span>Enter to send · Shift + Enter for a new line</span>
                     <Link

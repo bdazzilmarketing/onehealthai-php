@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Auth\AuthService;
 use App\Http\Support\ClientIp;
 use App\Http\Support\RawCookies;
+use App\Security\Turnstile;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Cookie;
 use Symfony\Component\HttpFoundation\Response;
@@ -18,13 +19,24 @@ use Symfony\Component\HttpFoundation\Response;
  */
 final class AuthController
 {
-    public function __invoke(Request $request, AuthService $auth, string $path = ''): Response
+    public function __invoke(Request $request, AuthService $auth, Turnstile $turnstile, string $path = ''): Response
     {
         try {
             $ip = ClientIp::resolveWithSource(
                 $request->server->get('REMOTE_ADDR'),
                 fn (string $name) => $request->headers->get($name),
             )['ip'];
+            // Cloudflare Turnstile on sign-in, password and two-step endpoints (finding 8).
+            $passCookie = null;
+            $humanCheck = function (string $path) use ($request, $turnstile, $ip, &$passCookie): bool {
+                if (! isset(Turnstile::AUTH_PATHS[$path])) {
+                    return true;
+                }
+                [$action, $acceptsPass] = Turnstile::AUTH_PATHS[$path];
+                [$human, $passCookie] = $turnstile->gate($request, $action, $ip, $acceptsPass);
+
+                return $human;
+            };
             $result = $auth->handle(
                 $request->getMethod(),
                 '/'.$path,
@@ -33,6 +45,7 @@ final class AuthController
                 json_decode($request->getContent(), true),
                 $ip,
                 $request->headers->get('user-agent'),
+                $humanCheck,
             );
         } catch (\Throwable $error) {
             // Configuration and connection failures otherwise surface only as a bare
@@ -51,6 +64,9 @@ final class AuthController
         foreach ($result->setCookies as $cookie) {
             // Raw: the value is already signed and URL-encoded by App\Auth.
             $response->headers->setCookie(Cookie::fromString($cookie, false));
+        }
+        if ($passCookie !== null) {
+            $response->headers->setCookie($passCookie);
         }
 
         return $response;

@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Http\Middleware\SecurityHeaders;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Route;
 use Tests\TestCase;
 
 /**
@@ -92,7 +93,7 @@ final class WebTest extends TestCase
         }
         $this->assertSame('DENY', $this->get('/')->headers->get('X-Frame-Options'));
         // Referrer-Policy is always this site's own, even over one a route set.
-        \Illuminate\Support\Facades\Route::get('/__weak-referrer', fn () => response('x', 200, ['Referrer-Policy' => 'no-referrer-when-downgrade']));
+        Route::get('/__weak-referrer', fn () => response('x', 200, ['Referrer-Policy' => 'no-referrer-when-downgrade']));
         $this->assertSame('strict-origin-when-cross-origin', $this->get('/__weak-referrer')->headers->get('Referrer-Policy'));
         $this->assertSame('max-age=31536000; includeSubDomains', $this->get('/')->headers->get('Strict-Transport-Security'));
     }

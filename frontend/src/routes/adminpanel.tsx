@@ -12,6 +12,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { MfaSetup } from "@/components/admin/MfaSetup";
 import { getSession, recordSignIn } from "@/lib/admin.functions";
 import { authClient } from "@/lib/auth/client";
+import { TURNSTILE_REQUIRED, useTurnstile } from "@/components/public/turnstile-widget";
 
 type NavTo =
   | "/adminpanel"
@@ -88,6 +89,8 @@ function AdminLogin() {
   const [step, setStep] = useState<"password" | "totp">("password");
   const [useBackupCode, setUseBackupCode] = useState(false);
   const [busy, setBusy] = useState(false);
+  const signInCheck = useTurnstile("signin", { theme: "light" });
+  const codeCheck = useTurnstile("account", { theme: "light", appearance: "interaction-only" });
 
   const finish = async () => {
     try {
@@ -99,14 +102,26 @@ function AdminLogin() {
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
+    const check = signInCheck.required();
+    if (check.error) {
+      toast.error(check.error);
+      return;
+    }
     setBusy(true);
-    const { data, error } = await authClient.signIn.email({ email, password });
+    const { data, error } = await authClient.signIn.email({
+      email,
+      password,
+      fetchOptions: { headers: signInCheck.headers() },
+    });
+    signInCheck.done();
     if (error) {
       setBusy(false);
       toast.error(
         error.status === 429
           ? "Too many attempts. Wait a minute and try again."
-          : error.status === 403
+          : error.code === TURNSTILE_REQUIRED
+            ? (error.message ?? "Please complete the security check and try again.")
+            : error.status === 403
             ? "This account has been disabled. Contact a Super Admin."
             : "Sign in failed. Check your email and password.",
       );
@@ -124,15 +139,19 @@ function AdminLogin() {
   const submitCode = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
+    const fetchOptions = { headers: codeCheck.headers() };
     const { error } = useBackupCode
-      ? await authClient.twoFactor.verifyBackupCode({ code: code.trim() })
-      : await authClient.twoFactor.verifyTotp({ code: code.replace(/\s/g, "") });
+      ? await authClient.twoFactor.verifyBackupCode({ code: code.trim(), fetchOptions })
+      : await authClient.twoFactor.verifyTotp({ code: code.replace(/\s/g, ""), fetchOptions });
+    codeCheck.done();
     if (error) {
       setBusy(false);
       toast.error(
         error.status === 429
           ? "Too many attempts. Wait a minute and try again."
-          : "That code was not accepted. Check your authenticator app and try again.",
+          : error.code === TURNSTILE_REQUIRED
+            ? (error.message ?? "Please complete the security check and try again.")
+            : "That code was not accepted. Check your authenticator app and try again.",
       );
       return;
     }
@@ -163,6 +182,7 @@ function AdminLogin() {
                   onChange={(e) => setCode(e.target.value)}
                 />
               </div>
+              {codeCheck.widget}
               <Button type="submit" className="w-full" disabled={busy}>
                 Verify
               </Button>
@@ -215,6 +235,7 @@ function AdminLogin() {
                 onChange={(e) => setPassword(e.target.value)}
               />
             </div>
+            {signInCheck.widget}
             <Button type="submit" className="w-full" disabled={busy}>
               Sign In
             </Button>

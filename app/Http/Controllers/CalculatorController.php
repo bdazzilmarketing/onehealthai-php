@@ -47,8 +47,8 @@ final class CalculatorController
 
             return $response;
         }
-        $body = json_decode($request->getContent(), true);
-        if (! $turnstile->passes(is_array($body) ? ($body['turnstileToken'] ?? null) : null, 'calculator', $clientIp)) {
+        [$human, $passCookie] = $turnstile->gate($request, 'calculator', $clientIp, false);
+        if (! $human) {
             return ServerFn::json(['message' => Turnstile::MESSAGE], 403);
         }
 
@@ -110,6 +110,9 @@ final class CalculatorController
             $response->headers->setCookie(new Cookie(
                 LeadSessions::COOKIE_NAME, $sessionId, time() + LeadSessions::COOKIE_MAX_AGE, '/', null, true, true, true, Cookie::SAMESITE_LAX,
             ));
+        }
+        if ($passCookie !== null) {
+            $response->headers->setCookie($passCookie);
         }
 
         return $response;

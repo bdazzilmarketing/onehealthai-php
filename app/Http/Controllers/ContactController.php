@@ -33,12 +33,16 @@ final class ContactController
             return $response;
         }
 
-        $raw = json_decode($request->getContent(), true);
-        $raw = is_array($raw) ? $raw : [];
-        if (! $turnstile->passes($raw['turnstileToken'] ?? null, 'contact', $clientIp)) {
+        [$human, $passCookie] = $turnstile->gate($request, 'contact', $clientIp, false);
+        if (! $human) {
             return ServerFn::json(['message' => Turnstile::MESSAGE], 403);
         }
+        $raw = json_decode($request->getContent(), true);
+        $response = ServerFn::respond(fn () => $contacts->submit(is_array($raw) ? $raw : []));
+        if ($passCookie !== null) {
+            $response->headers->setCookie($passCookie);
+        }
 
-        return ServerFn::respond(fn () => $contacts->submit($raw));
+        return $response;
     }
 }

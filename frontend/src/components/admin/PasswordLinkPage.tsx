@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
 import { authClient } from "@/lib/auth/client";
+import { TURNSTILE_REQUIRED, useTurnstile } from "@/components/public/turnstile-widget";
 
 type Mode = "activate" | "reset";
 
@@ -38,6 +39,7 @@ export function PasswordLinkPage({ mode }: { mode: Mode }) {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [busy, setBusy] = useState(false);
+  const humanCheck = useTurnstile("password", { theme: "light" });
   const started = useRef(false);
 
   useEffect(() => {
@@ -64,9 +66,23 @@ export function PasswordLinkPage({ mode }: { mode: Mode }) {
       toast.error("The passwords do not match.");
       return;
     }
+    const check = humanCheck.required();
+    if (check.error) {
+      toast.error(check.error);
+      return;
+    }
     setBusy(true);
-    const { error } = await authClient.resetPassword({ newPassword: password, token: state.token });
+    const { error } = await authClient.resetPassword({
+      newPassword: password,
+      token: state.token,
+      fetchOptions: { headers: humanCheck.headers() },
+    });
+    humanCheck.done();
     setBusy(false);
+    if (error?.code === TURNSTILE_REQUIRED) {
+      toast.error(error.message ?? "Please complete the security check and try again.");
+      return;
+    }
     if (error) {
       if (error.code === "INVALID_TOKEN") {
         setState({ kind: "error", ...describeLinkError(mode, true) });
@@ -140,6 +156,7 @@ export function PasswordLinkPage({ mode }: { mode: Mode }) {
                   onChange={(e) => setConfirm(e.target.value)}
                 />
               </div>
+              {humanCheck.widget}
               <Button type="submit" className="w-full" disabled={busy}>
                 {mode === "reset" ? "Save new password and continue" : "Set password and continue"}
               </Button>

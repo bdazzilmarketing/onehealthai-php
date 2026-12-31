@@ -24,8 +24,12 @@ Route::middleware('same-origin')->group(function () {
 
     // AI assistant. The visitor is identified by a signed cookie; limits are enforced in the database.
     Route::get('/fn/getAiAvailability', [AiController::class, 'getAiAvailability']);
-    foreach (['sendAiMessage', 'getAiPicker', 'sendAiChoice', 'resetAiSession', 'finalizeAiSelection'] as $name) {
+    // Messages, card choices and the handoff also pass Cloudflare Turnstile (a human pass is enough).
+    foreach (['getAiPicker', 'resetAiSession'] as $name) {
         Route::post("/fn/{$name}", [AiController::class, $name]);
+    }
+    foreach (['sendAiMessage', 'sendAiChoice', 'finalizeAiSelection'] as $name) {
+        Route::post("/fn/{$name}", [AiController::class, $name])->middleware('human:ai,pass');
     }
 
     // Admin Portal. Signed-in staff only; every handler then checks the caller's role.

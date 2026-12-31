@@ -4,6 +4,7 @@ namespace App\Auth;
 
 use App\Database\Db;
 use App\Database\Tx;
+use App\Security\Turnstile;
 
 /**
  * Staff authentication behind /api/auth/* (port of src/lib/auth: the Better
@@ -45,8 +46,9 @@ final class AuthService
      * @param  string  $path  the part after /api/auth, e.g. "/sign-in/email"
      * @param  array<string, string>  $cookies  raw (still URL-encoded) cookie values by name
      * @param  ?string  $clientIp  from the trusted resolver only, never a client header
+     * @param  ?\Closure(string): bool  $humanCheck  bot check (Cloudflare Turnstile), run after the rate limit
      */
-    public function handle(string $method, string $path, ?string $origin, array $cookies, mixed $body, ?string $clientIp, ?string $userAgent): AuthResponse
+    public function handle(string $method, string $path, ?string $origin, array $cookies, mixed $body, ?string $clientIp, ?string $userAgent, ?\Closure $humanCheck = null): AuthResponse
     {
         $path = rtrim($path, '/');
         if (! in_array("{$method} {$path}", AuthConfig::ALLOWED_ENDPOINTS, true)) {
@@ -60,6 +62,9 @@ final class AuthService
         $retryAfter = $this->consumeRateLimit($clientIp, $path);
         if ($retryAfter !== null) {
             return new AuthResponse(429, ['message' => 'Too many requests. Please try again later.'], headers: ['X-Retry-After' => (string) $retryAfter]);
+        }
+        if ($humanCheck !== null && ! $humanCheck($path)) {
+            return new AuthResponse(403, ['code' => 'TURNSTILE_REQUIRED', 'message' => Turnstile::MESSAGE]);
         }
 
         $request = new AuthRequest($cookies, is_array($body) ? $body : [], $clientIp, $userAgent);

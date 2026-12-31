@@ -55,6 +55,7 @@ final class TurnstileTest extends TestCase
     private function contact(?string $token, bool $sameCaller = false)
     {
         $ip = '198.51.100.'.($sameCaller ? 30 : $this->caller++);
+
         return $this->call('POST', '/api/fn/submitContactForm', [], [], [],
             ['REMOTE_ADDR' => $ip, 'HTTP_SEC_FETCH_SITE' => 'same-origin', 'CONTENT_TYPE' => 'application/json'],
             json_encode(['name' => 'Jane', 'email' => 'jane@example.com'] + ($token === null ? [] : ['turnstileToken' => $token])));
@@ -141,5 +142,62 @@ final class TurnstileTest extends TestCase
         }
         $this->contact('t3', true)->assertStatus(429);
         Http::assertSentCount(3);
+    }
+
+    private function fn(string $name, array $body, ?string $token = null, array $cookies = [], string $ip = '198.51.100.90')
+    {
+        return $this->call('POST', "/api/fn/{$name}", [], $cookies, [],
+            ['REMOTE_ADDR' => $ip, 'HTTP_SEC_FETCH_SITE' => 'same-origin', 'CONTENT_TYPE' => 'application/json']
+                + ($token === null ? [] : ['HTTP_X_TURNSTILE_TOKEN' => $token]),
+            json_encode($body));
+    }
+
+    public function test_ai_chat_endpoints_need_a_check_and_then_accept_the_human_pass(): void
+    {
+        $this->cloudflare(['success' => true, 'action' => 'ai', 'hostname' => 'calc.example.com']);
+        foreach (['sendAiMessage', 'sendAiChoice', 'finalizeAiSelection'] as $name) {
+            $this->fn($name, ['message' => 'hi'])->assertStatus(403)
+                ->assertJsonPath('code', 'TURNSTILE_REQUIRED')->assertJsonPath('message', Turnstile::MESSAGE);
+        }
+        Http::assertNothingSent();
+
+        // A valid token (in the header) lets the request reach the AI handler and issues a pass.
+        $first = $this->fn('finalizeAiSelection', ['sessionId' => 'x'], 'ai-token');
+        $this->assertNotSame(403, $first->getStatusCode());
+        $pass = collect($first->headers->getCookies())->first(fn ($c) => $c->getName() === Turnstile::PASS_COOKIE);
+        $this->assertNotNull($pass);
+        $this->assertTrue($pass->isHttpOnly());
+        $this->assertSame('strict', $pass->getSameSite());
+        $this->assertSame('/api', $pass->getPath());
+
+        // With the pass, no token and no further Cloudflare call is needed.
+        Http::fake();
+        $this->assertNotSame(403, $this->fn('finalizeAiSelection', ['sessionId' => 'x'], null, [Turnstile::PASS_COOKIE => $pass->getValue()])->getStatusCode());
+        Http::assertNothingSent();
+        // The pass is bound to the address it was issued to, and cannot be forged.
+        $this->fn('finalizeAiSelection', ['sessionId' => 'x'], null, [Turnstile::PASS_COOKIE => $pass->getValue()], '198.51.100.91')->assertStatus(403);
+        $this->fn('finalizeAiSelection', ['sessionId' => 'x'], null, [Turnstile::PASS_COOKIE => (time() + 600).'.'.str_repeat('a', 64)])->assertStatus(403);
+        // Not accepted where a fresh check is required.
+        $this->call('POST', '/api/fn/submitContactForm', [], [Turnstile::PASS_COOKIE => $pass->getValue()], [],
+            ['REMOTE_ADDR' => '198.51.100.90', 'HTTP_SEC_FETCH_SITE' => 'same-origin', 'CONTENT_TYPE' => 'application/json'],
+            json_encode(['name' => 'Jane', 'email' => 'jane@example.com']))->assertStatus(403);
+    }
+
+    public function test_an_expired_pass_is_refused(): void
+    {
+        $turnstile = app(Turnstile::class);
+        $cookie = $turnstile->passCookie('198.51.100.90', true)->getValue();
+        $this->assertTrue($turnstile->passValid($cookie, '198.51.100.90'));
+        $this->travel(Turnstile::PASS_SECONDS + 1)->seconds();
+        $this->assertFalse($turnstile->passValid($cookie, '198.51.100.90'));
+    }
+
+    public function test_every_auth_endpoint_in_the_finding_is_covered(): void
+    {
+        $this->assertSame([
+            '/sign-in/email', '/reset-password', '/change-password',
+            '/two-factor/enable', '/two-factor/verify-totp', '/two-factor/verify-backup-code',
+        ], array_keys(Turnstile::AUTH_PATHS));
+        $this->assertSame([false, false, true, true, true, true], array_column(Turnstile::AUTH_PATHS, 1));
     }
 }
