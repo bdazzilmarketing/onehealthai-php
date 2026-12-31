@@ -9,7 +9,7 @@ const app = path.resolve(root, "..");
 
 rmSync(path.join(app, "public/assets"), { recursive: true, force: true });
 cpSync(path.join(built, "assets"), path.join(app, "public/assets"), { recursive: true });
-for (const file of ["favicon.png", "robots.txt"]) {
+for (const file of ["favicon.png"]) {
   cpSync(path.join(built, file), path.join(app, "public", file));
 }
 mkdirSync(path.join(app, "resources/web"), { recursive: true });

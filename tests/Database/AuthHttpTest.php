@@ -6,7 +6,9 @@ use App\Auth\AuthService;
 use App\Auth\Crypto;
 use App\Auth\Roles;
 use App\Auth\Staff;
+use App\Security\Turnstile;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\TestDatabase;
@@ -185,5 +187,31 @@ final class AuthHttpTest extends TestCase
         $this->send('POST', '/api/auth/sign-out', [], ['Origin' => self::ORIGIN], $jar)->assertStatus(200);
         $this->assertArrayNotHasKey('__Secure-onehealth.session_token', $jar);
         $this->send('GET', '/api/_test/staff', jar: self::$jar)->assertStatus(401);
+    }
+
+    public function test_sign_in_needs_a_turnstile_check_when_it_is_on(): void
+    {
+        config([
+            'onehealth.env.TURNSTILE_SITE_KEY' => 'site', 'onehealth.env.TURNSTILE_SECRET_KEY' => 'secret',
+            'onehealth.env.TURNSTILE_HOSTNAMES' => 'admin.example.test', 'onehealth.env.TRUSTED_PROXY_MODE' => 'direct',
+        ]);
+        $this->app->forgetInstance(Turnstile::class);
+        Http::fake([Turnstile::VERIFY_URL => Http::response(
+            ['success' => true, 'action' => 'signin', 'hostname' => 'admin.example.test'])]);
+        $server = ['CONTENT_TYPE' => 'application/json', 'REMOTE_ADDR' => '203.0.113.77', 'HTTP_SEC_FETCH_SITE' => 'same-origin', 'HTTP_ORIGIN' => self::ORIGIN];
+        $body = json_encode(['email' => 'auditor@example.test', 'password' => self::PASSWORD]);
+
+        $this->call('POST', '/api/auth/sign-in/email', [], [], [], $server, $body)
+            ->assertStatus(403)->assertJsonPath('code', 'TURNSTILE_REQUIRED');
+        $response = $this->call('POST', '/api/auth/sign-in/email', [], [], [], $server + ['HTTP_X_TURNSTILE_TOKEN' => 'tok'], $body);
+        $response->assertStatus(200)->assertJsonPath('user.email', 'auditor@example.test');
+        $this->assertNotNull(collect($response->headers->getCookies())->first(fn ($c) => $c->getName() === Turnstile::PASS_COOKIE));
+        // Two-step verification then accepts the pass instead of a new token (here it fails for lack of a pending sign-in, not the check).
+        $pass = collect($response->headers->getCookies())->first(fn ($c) => $c->getName() === Turnstile::PASS_COOKIE)->getValue();
+        $code = $this->call('POST', '/api/auth/two-factor/verify-totp', [], [Turnstile::PASS_COOKIE => $pass], [], $server, json_encode(['code' => '000000']));
+        $this->assertNotSame('TURNSTILE_REQUIRED', $code->json('code'));
+        // Without it, the check is required.
+        $this->call('POST', '/api/auth/two-factor/verify-totp', [], [], [], $server, json_encode(['code' => '000000']))
+            ->assertStatus(403)->assertJsonPath('code', 'TURNSTILE_REQUIRED');
     }
 }

@@ -53,7 +53,7 @@ final class AdminTest extends TestCase
         self::$database->install();
         self::$store = sys_get_temp_dir().'/onehealth-admin-'.bin2hex(random_bytes(6));
         self::$owner = self::$database->connect(self::$database->migratorUrl);
-        foreach (['super_admin', 'admin', 'security_auditor', 'none'] as $role) {
+        foreach (['super_admin', 'admin', 'security_auditor', 'sales', 'none'] as $role) {
             $id = self::$users[$role] = Crypto::uuid();
             self::$owner->prepare('insert into auth_users (id, email) values (?, ?)')->execute([$id, "{$role}@example.test"]);
             self::$owner->prepare('insert into profiles (id, email, full_name) values (?, ?, ?)')->execute([$id, "{$role}@example.test", ucfirst($role)]);
@@ -85,7 +85,7 @@ final class AdminTest extends TestCase
         ]);
         if (self::$jars === []) {
             $auth = $this->app->make(AuthService::class);
-            foreach (['super_admin', 'admin', 'security_auditor'] as $role) {
+            foreach (['super_admin', 'admin', 'security_auditor', 'sales'] as $role) {
                 $auth->setInitialPassword(self::$users[$role], self::PASSWORD);
                 self::$jars[$role] = [];
                 $this->send('POST', '/api/auth/sign-in/email', null, ['email' => "{$role}@example.test", 'password' => self::PASSWORD], ['Origin' => self::ORIGIN], self::$jars[$role])
@@ -146,12 +146,13 @@ final class AdminTest extends TestCase
     public function test_session_summary_for_each_role(): void
     {
         $this->fn('getSession', 'admin')->assertStatus(200)->assertExactJson([
-            'admin' => true, 'superAdmin' => false, 'readOnly' => false, 'email' => 'admin@example.test',
+            'admin' => true, 'superAdmin' => false, 'readOnly' => false, 'sales' => false, 'email' => 'admin@example.test',
             'profile' => ['id' => self::$users['admin'], 'email' => 'admin@example.test', 'full_name' => 'Admin'],
             'mfa' => ['required' => false, 'enrolled' => false],
         ]);
         $this->fn('getSession', 'super_admin')->assertJsonPath('admin', true)->assertJsonPath('superAdmin', true)->assertJsonPath('readOnly', false);
-        $this->fn('getSession', 'security_auditor')->assertJsonPath('admin', true)->assertJsonPath('superAdmin', false)->assertJsonPath('readOnly', true);
+        $this->fn('getSession', 'security_auditor')->assertJsonPath('admin', true)->assertJsonPath('superAdmin', false)->assertJsonPath('readOnly', true)->assertJsonPath('sales', false);
+        $this->fn('getSession', 'sales')->assertJsonPath('admin', true)->assertJsonPath('superAdmin', false)->assertJsonPath('readOnly', true)->assertJsonPath('sales', true);
 
         $this->fn('recordSignIn', 'admin', [])->assertStatus(200)->assertExactJson(['ok' => true]);
         $this->assertSame(self::$users['admin'], self::audit('auth.login')['actor_id']);
@@ -450,6 +451,49 @@ final class AdminTest extends TestCase
         self::$owner->exec("update calculator_submissions set report_status = 'generated', report_storage_path = 'OH/x.pdf' where id = '{$id}'");
         $url = $this->fn('getSubmissionReportUrl', 'security_auditor', ['id' => $id, 'download' => true])->assertStatus(200)->json('url');
         $this->assertMatchesRegularExpression("#^/api/files/report/{$id}\\?exp=\\d+&dl=1&sig=[A-Za-z0-9_-]{43}$#", $url);
+    }
+
+    public function test_the_sales_role_only_reads_submissions_and_their_reports(): void
+    {
+        $created = $this->fn('createUser', 'super_admin', ['email' => 'seller@example.test', 'sendInvite' => false, 'temporaryPassword' => 'A long temporary 1!', 'role' => 'sales'])
+            ->assertStatus(200)->json();
+        $this->assertSame('sales', collect($this->fn('listUsers', 'super_admin')->json())->firstWhere('id', $created['id'])['role']);
+        $this->fn('createUser', 'admin', ['email' => 'seller2@example.test', 'sendInvite' => false, 'temporaryPassword' => 'A long temporary 1!', 'role' => 'sales'])
+            ->assertStatus(500)->assertExactJson(['message' => 'Forbidden: super administrator role required']);
+
+        $session = TestDatabase::insert(self::$owner, 'calculator_sessions', ['full_name' => 'Buyer', 'company' => 'Lab', 'phone' => '+971', 'email' => 'buyer@example.test']);
+        $id = TestDatabase::insert(self::$owner, 'calculator_submissions', [
+            'reference_id' => 'OH-2026-SALES001', 'calculator_session_id' => $session, 'idempotency_key' => 'sales-k1', 'full_name' => 'Buyer',
+            'company' => 'Lab', 'phone' => '+971', 'email' => 'buyer@example.test', 'calculation_version' => 'v1', 'internal_total' => 10,
+            'public_low' => 8, 'public_high' => 12, 'make_payload_snapshot' => '{}',
+            'report_status' => 'generated', 'report_storage_path' => 'OH/sales-missing.pdf',
+        ]);
+
+        // What Sales can do: list and open submissions, and get a link to the internal report.
+        $this->assertContains($id, array_column($this->fn('listCalculatorSubmissions', 'sales')->assertStatus(200)->json(), 'id'));
+        $this->fn('getCalculatorSubmission', 'sales', ['id' => $id])->assertStatus(200)->assertJsonPath('reference_id', 'OH-2026-SALES001');
+        $url = $this->fn('getSubmissionReportUrl', 'sales', ['id' => $id])->assertStatus(200)->json('url');
+        // The download route lets Sales through (the stored file is missing here, so 404, not 403).
+        $this->send('GET', $url, 'sales')->assertStatus(404);
+        $this->send('GET', $url, null)->assertStatus(401);
+
+        // Everything else is refused, reads included.
+        $uuid = ['id' => '00000000-0000-4000-8000-000000000000'];
+        $refused = [
+            ['getDashboard', null], ['listVersions', null], ['getVersionDetail', $uuid], ['getPublishedData', ['workbookType' => 'core_lab']],
+            ['getAdminSettings', null], ['listPromptVersions', null], ['getAuditLog', null], ['listSalesRecipients', null], ['getAiQuotaOverview', null],
+            ['retryMakeDelivery', ['id' => $id]], ['regenerateSubmissionReport', ['id' => $id]], ['resendSalesNotification', ['id' => $id]],
+            ['saveSetting', ['key' => 'ai_model', 'value' => ['model' => 'x']]], ['publishVersionFn', $uuid], ['addSalesRecipient', ['email' => 'x@example.test']],
+            ['removeSalesRecipient', $uuid], ['activatePromptVersion', $uuid],
+        ];
+        foreach ($refused as [$name, $body]) {
+            $this->fn($name, 'sales', $body)->assertStatus(500)->assertExactJson(self::FORBIDDEN);
+        }
+        $superOnly = ['message' => 'Forbidden: super administrator role required'];
+        $this->fn('listUsers', 'sales')->assertStatus(500)->assertExactJson($superOnly);
+        $this->fn('setUserEnabled', 'sales', ['userId' => self::$users['admin'], 'enabled' => false])->assertStatus(500)->assertExactJson($superOnly);
+        $this->fn('createUser', 'sales', ['email' => 'x2@example.test', 'sendInvite' => false, 'temporaryPassword' => 'A long temporary 1!', 'role' => 'admin'])
+            ->assertStatus(500)->assertExactJson($superOnly);
     }
 
     public function test_ai_limits_overview_and_update(): void

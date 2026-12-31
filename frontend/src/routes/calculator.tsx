@@ -29,6 +29,7 @@ import {
 import { EMPTY_LEAD, LeadForm } from "@/components/public/lead-form";
 import { AI_PREFILL_STORAGE_KEY } from "@/lib/ai-types";
 import { calculateEstimate, getCalculatorCatalog } from "@/lib/calculator.functions";
+import { TurnstileWidget, turnstileToken, type TurnstileState } from "@/components/public/turnstile-widget";
 import type {
   CalculatorSelection,
   PublicCatalog,
@@ -234,15 +235,21 @@ function CalculatorPage() {
   }
 
   // Authoritative calculation happens server-side only after the lead validates.
+  const [turnstile, setTurnstile] = useState<TurnstileState>({ status: "loading" });
+  const [turnstileReset, setTurnstileReset] = useState(0);
+
   const mutation = useMutation({
-    mutationFn: () =>
+    mutationFn: (turnstileTokenValue: string | undefined) =>
       calculate({
         data: {
           selection: buildSelection(),
           lead: normalizeLeadInput(lead),
           mode: prefill === "ai" ? "ai" : "manual",
+          ...(turnstileTokenValue ? { turnstileToken: turnstileTokenValue } : {}),
         },
       }),
+    // Each security-check token works once.
+    onSettled: () => setTurnstileReset((n) => n + 1),
     onSuccess: (result) => {
       if (!result.ok) {
         if (result.errors) setLeadErrors(result.errors);
@@ -271,7 +278,12 @@ function CalculatorPage() {
     const nextErrors = validateLead(normalizeLeadInput(lead));
     setLeadErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
-    mutation.mutate();
+    const check = turnstileToken(turnstile);
+    if (check.error) {
+      toast.error(check.error);
+      return;
+    }
+    mutation.mutate(check.token);
   }
 
   /* ------------------------------------------------------------- progress */
@@ -535,6 +547,9 @@ function CalculatorPage() {
                 onChange={setLead}
                 onSubmit={submitLead}
                 onBack={() => setStep("review")}
+                beforeActions={
+                  <TurnstileWidget action="calculator" resetKey={turnstileReset} onChange={setTurnstile} />
+                }
               />
 
               {mutation.isPending && (

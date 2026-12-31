@@ -12,6 +12,8 @@ namespace App\Http\Support;
  *
  * TRUSTED_PROXY_MODE
  *   none        (default) never trust a forwarded address.
+ *   direct      the TCP peer itself, for a server that faces the internet
+ *               with no proxy in front (forwarded headers are ignored).
  *   cloudflare  cf-connecting-ip, only when the TCP peer is inside
  *               TRUSTED_PROXY_CIDRS (Cloudflare's published ranges).
  *   vercel      x-real-ip, only when running on Vercel (VERCEL=1).
@@ -113,7 +115,7 @@ final class ClientIp
     public static function loadConfig(array $env): array
     {
         $mode = strtolower(trim(($env['TRUSTED_PROXY_MODE'] ?? '') ?: 'none'));
-        if (! in_array($mode, ['none', 'cloudflare', 'vercel', 'header'], true)) {
+        if (! in_array($mode, ['none', 'direct', 'cloudflare', 'vercel', 'header'], true)) {
             return self::misconfigured("unknown TRUSTED_PROXY_MODE \"{$mode}\"");
         }
         $cidrs = [];
@@ -157,6 +159,10 @@ final class ClientIp
         $config ??= self::currentConfig();
         $none = ['ip' => null, 'source' => 'untrusted_fallback'];
         switch ($config['mode']) {
+            case 'direct':
+                $peer = self::peerAddress($remoteAddress);
+
+                return $peer !== null ? ['ip' => $peer, 'source' => 'direct'] : $none;
             case 'cloudflare':
                 $peer = self::peerAddress($remoteAddress);
                 if ($peer === null || $config['cidrs'] === [] || ! self::inCidrs($peer, $config['cidrs'])) {

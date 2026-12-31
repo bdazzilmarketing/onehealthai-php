@@ -87,7 +87,7 @@ return [
         'onehealth' => [
             // The runtime login: it holds the three runtime roles but none is
             // active by default, so all access goes through App\Database\Db.
-            // MariaDB 10.11 (Cloudways) or MySQL 8.0.
+            // MariaDB 10.11 or MySQL 8.0.
             'driver' => env('DB_CONNECTION', 'mariadb') === 'mysql' ? 'mysql' : 'mariadb',
             'url' => env('DATABASE_URL', env('DB_URL')),
             'host' => env('DB_HOST', '127.0.0.1'),

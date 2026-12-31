@@ -1,12 +1,14 @@
 <?php
 
 use App\Http\Controllers\WebController;
+use App\Http\Middleware\RequireHuman;
 use App\Http\Middleware\RequireStaff;
 use App\Http\Middleware\SameOriginOnly;
 use App\Http\Middleware\SecurityHeaders;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Http\Middleware\HandleCors;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -18,9 +20,12 @@ return Application::configure(basePath: dirname(__DIR__))
     )
     ->withMiddleware(function (Middleware $middleware): void {
         // The staff session is checked against the database on every request.
-        $middleware->alias(['staff' => RequireStaff::class, 'same-origin' => SameOriginOnly::class]);
+        $middleware->alias(['staff' => RequireStaff::class, 'same-origin' => SameOriginOnly::class, 'human' => RequireHuman::class]);
         // Pages keep no server-side state: no framework session or cookies.
         $middleware->group('web', []);
+        // Same-origin application: no cross-origin reads, so the framework's
+        // default CORS handling (Access-Control-Allow-Origin: *) is removed.
+        $middleware->remove(HandleCors::class);
         // Outermost, so error answers carry the headers too.
         $middleware->prepend(SecurityHeaders::class);
     })

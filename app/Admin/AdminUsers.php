@@ -52,7 +52,7 @@ final class AdminUsers
         return array_map(function (array $row) {
             $owned = $row['roles'] === null ? [] : explode(',', $row['roles']);
             $role = 'none';
-            foreach (['super_admin', 'admin', 'security_auditor'] as $candidate) {
+            foreach (['super_admin', 'admin', 'security_auditor', 'sales'] as $candidate) {
                 if (in_array($candidate, $owned, true)) {
                     $role = $candidate;
                     break;
@@ -146,7 +146,7 @@ final class AdminUsers
     public function create(string $actorId, ?string $actorEmail, array $input): array
     {
         $role = $input['role'] ?? 'admin';
-        if (! in_array($role, ['admin', 'security_auditor'], true)) {
+        if (! in_array($role, ['admin', 'security_auditor', 'sales'], true)) {
             throw new AppError('Unable to create the administrator');
         }
         $email = strtolower(trim($input['email']));

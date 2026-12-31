@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { authClient } from "@/lib/auth/client";
+import { TURNSTILE_REQUIRED, useTurnstile } from "@/components/public/turnstile-widget";
 
 type Step =
   { kind: "password" } | { kind: "scan"; uri: string; secret: string; backupCodes: string[] };
@@ -18,13 +19,23 @@ export function MfaSetup({ email, onSignOut }: { email: string | null; onSignOut
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const check = useTurnstile("account", { theme: "light", appearance: "interaction-only" });
 
   const start = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
-    const { data, error } = await authClient.twoFactor.enable({ password, method: "totp" });
+    const { data, error } = await authClient.twoFactor.enable({
+      password,
+      method: "totp",
+      fetchOptions: { headers: check.headers() },
+    });
+    check.done();
     setBusy(false);
     setPassword("");
+    if (error?.code === TURNSTILE_REQUIRED) {
+      toast.error(error.message ?? "Please complete the security check and try again.");
+      return;
+    }
     if (error || !data || data.method !== "totp") {
       toast.error("Your password was not accepted.");
       return;
@@ -36,8 +47,16 @@ export function MfaSetup({ email, onSignOut }: { email: string | null; onSignOut
   const verify = async (event: React.FormEvent) => {
     event.preventDefault();
     setBusy(true);
-    const { error } = await authClient.twoFactor.verifyTotp({ code: code.replace(/\s/g, "") });
+    const { error } = await authClient.twoFactor.verifyTotp({
+      code: code.replace(/\s/g, ""),
+      fetchOptions: { headers: check.headers() },
+    });
+    check.done();
     setBusy(false);
+    if (error?.code === TURNSTILE_REQUIRED) {
+      toast.error(error.message ?? "Please complete the security check and try again.");
+      return;
+    }
     if (error) {
       toast.error("That code was not accepted. Check the time on your phone and try again.");
       return;
@@ -115,6 +134,7 @@ export function MfaSetup({ email, onSignOut }: { email: string | null; onSignOut
             </form>
           )}
 
+          {check.widget}
           <Button variant="outline" className="w-full" onClick={onSignOut}>
             Sign out
           </Button>

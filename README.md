@@ -24,7 +24,7 @@ roles, views and stored procedures instead
 | Web pages: the original React screens, served by Laravel (`frontend/`, `App\Http\Controllers\WebController`) | Done |
 | Browser security headers, same-origin rule for `/api/fn/*` | Done |
 
-Deployment: [docs/deploy-cloudways.md](docs/deploy-cloudways.md).
+Deployment: [docs/deploy-vps.md](docs/deploy-vps.md) (single Ubuntu 24.04 server, including database security settings).
 
 ## Database
 
@@ -76,6 +76,10 @@ rate limits). Only the endpoints the admin portal uses are reachable.
   Argon2id at that user's next sign-in.
 - The caller's address (rate limiting, session records) comes only from the
   trusted resolver configured by `TRUSTED_PROXY_MODE`.
+- Calculator submissions (`calculateEstimate`) are limited per caller to 5 a
+  minute and 20 an hour (`App\Http\Support\EstimateRateLimit`, counted in the
+  cache). Callers without a verified address share one bucket of 20 a minute
+  and 100 an hour, so set `TRUSTED_PROXY_MODE` to match the ingress.
 
 ## Calculator
 
@@ -149,6 +153,9 @@ text. `tests/Unit/ReportParityTest.php` checks both against output recorded from
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SECURE` | `smtp`: STARTTLS is required unless `SMTP_SECURE=true` (implicit TLS, port 465) |
 | `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_SECRET`, `GRAPH_SENDER` | `graph`: Microsoft Graph with the Mail.Send application permission |
 | `EMAIL_ALLOWED_RECIPIENTS` | Staging: only these addresses or `@domain` entries can receive mail |
+| `CONTACT_FORM_RECIPIENT` | Who receives the home page "Get in touch" requests (Reply-To is the visitor; limited to 3 a minute and 10 an hour per caller). Unset: the form answers that it is not available |
+| `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile (client finding 8) on the calculator, the "Get in touch" form, the AI chat (message, card choice, handoff) and staff sign-in, password links, password change and two-step sign-in and setup. Both empty: off. Either set: on, and a request without a valid check is refused (403 `TURNSTILE_REQUIRED`). Each passed check issues a 30-minute signed HttpOnly cookie bound to the caller's address, which the AI chat and the two-step and password-change steps accept instead of a new check; the calculator, contact form, sign-in and password links always need a fresh one. The browser and the server must reach `https://challenges.cloudflare.com`; the security headers then allow it for scripts and frames |
+| `TURNSTILE_HOSTNAMES` | Optional, comma-separated hostnames a token may come from. Default: the host of `PUBLIC_SITE_URL` |
 
 ## Scheduled jobs and health checks
 

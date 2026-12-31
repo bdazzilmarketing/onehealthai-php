@@ -2,7 +2,7 @@
 
 One Health AI first ran on PostgreSQL, where row-level security (RLS)
 decided, row by row, what each signed-in user could read or change. The
-application now runs on **MariaDB 10.11** (the Cloudways server) and also
+application now runs on **MariaDB 10.11** and also
 works on **MySQL 8.0**. Neither has row-level security, so the same rules are
 enforced by other database features. This document maps every PostgreSQL
 policy, function and trigger to what replaces it, and names the automated
@@ -26,7 +26,7 @@ The original PostgreSQL migrations are kept unchanged, for reference, in
 | Owner role `onehealth_owner` | The migration login named in `MIGRATION_DATABASE_URL`. It owns (defines) every view and procedure and is never used by the web application. |
 
 No stored functions and no triggers are used: on a server with binary logging
-(Cloudways) creating them needs the `SUPER` privilege, which a hosted
+(common on hosted servers) creating them needs the `SUPER` privilege, which a hosted
 database login does not have. Views and procedures need neither.
 
 ## How a request reaches data
@@ -102,6 +102,19 @@ or sees nothing, and the table itself stays closed to signed-in staff.
 Where PostgreSQL combined several SELECT policies on one table (for example
 6 and 21 on the audit log), one read view admits the union of their users,
 exactly as PostgreSQL combined permissive policies.
+
+## Sales role (added after the port)
+
+Migration `0005_sales_role.sql` adds `sales` to `user_roles.role`. It is not
+part of the original 44 policies and is deliberately left out of every
+`staff_read_*` and `staff_write_*` view, so the database refuses all staff
+tables to a Sales-only user (`SecurityPolicyTest` runs every policy for it).
+In the Admin Portal, `Roles::requireSubmissionViewer` lets Sales list and open
+calculator submissions and open or download their internal reports; those reads
+run in the service context, as they do for the other portal roles. Every other
+endpoint, and every change, is refused (`AdminTest`). Only a Super Admin can
+create a Sales user. By default Sales must use two-step sign-in
+(`AUTH_MFA_REQUIRED_ROLES` defaults to `super_admin,admin,sales`).
 
 ## Functions and triggers
 

@@ -32,7 +32,7 @@ final class DatabaseTest extends TestCase
     {
         self::$database = new TestDatabase('test');
         $result = self::$database->install();
-        self::assertSame(['0001_schema.sql', '0002_access.sql', '0003_grants.sql', '0004_seed_config.sql'], $result['applied']);
+        self::assertSame(['0001_schema.sql', '0002_access.sql', '0003_grants.sql', '0004_seed_config.sql', '0005_sales_role.sql'], $result['applied']);
 
         self::$db = self::$database->db();
         [self::$admin, self::$superOnly, self::$auditor, self::$plain] = [self::uuid(), self::uuid(), self::uuid(), self::uuid()];
@@ -124,7 +124,7 @@ final class DatabaseTest extends TestCase
     {
         $result = SqlMigrator::migrate($this->migrator(), TestDatabase::migrationsDir(), self::$database->roles);
         $this->assertSame([], $result['applied']);
-        $this->assertSame(['0001_schema.sql', '0002_access.sql', '0003_grants.sql', '0004_seed_config.sql'], $result['skipped']);
+        $this->assertSame(['0001_schema.sql', '0002_access.sql', '0003_grants.sql', '0004_seed_config.sql', '0005_sales_role.sql'], $result['skipped']);
     }
 
     public function test_refuses_an_applied_migration_that_was_edited_or_removed(): void

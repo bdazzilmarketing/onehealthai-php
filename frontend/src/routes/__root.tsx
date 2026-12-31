@@ -74,6 +74,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
   head: () => ({
     meta: [
       { charSet: "utf-8" },
+      // Never send a page address (password and invite links carry one-time tokens)
+      // to another site, whatever Referrer-Policy header a proxy adds.
+      { name: "referrer", content: "strict-origin-when-cross-origin" },
       { name: "viewport", content: "width=device-width, initial-scale=1" },
       { title: "One Health AI Lab Calculator" },
       { name: "description", content: "Secure laboratory setup cost estimation platform." },
@@ -89,12 +92,6 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         href: appCss,
       },
       { rel: "icon", href: "/favicon.png", type: "image/png" },
-      { rel: "preconnect", href: "https://fonts.googleapis.com" },
-      { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
-      {
-        rel: "stylesheet",
-        href: "https://fonts.googleapis.com/css2?family=Figtree:wght@300;400;500;600;700&display=swap",
-      },
     ],
   }),
   shellComponent: RootShell,

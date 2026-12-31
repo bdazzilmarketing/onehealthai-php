@@ -115,6 +115,15 @@ final class ClientIpTest extends TestCase
         $this->assertNull($this->resolve(null, ['x-forwarded-for' => '1.1.1.1'], $on)['ip']);
     }
 
+    public function test_direct_mode_uses_the_peer_and_ignores_forwarded_headers(): void
+    {
+        $config = ClientIp::loadConfig(['TRUSTED_PROXY_MODE' => 'direct']);
+        $this->assertSame(['ip' => '203.0.113.7', 'source' => 'direct'], $this->resolve('203.0.113.7', self::SPOOF, $config));
+        $this->assertSame('203.0.113.7', $this->resolve('::ffff:203.0.113.7', [], $config)['ip']);
+        $this->assertNull($this->resolve(null, self::SPOOF, $config)['ip']);
+        $this->assertNull($this->resolve('garbage', self::SPOOF, $config)['ip']);
+    }
+
     public function test_cidr_parsing(): void
     {
         $this->assertSame([false, 8], [ClientIp::parseCidr('10.0.0.0/8')['v6'], ClientIp::parseCidr('10.0.0.0/8')['bits']]);

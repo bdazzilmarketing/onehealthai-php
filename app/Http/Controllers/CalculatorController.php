@@ -4,11 +4,14 @@ namespace App\Http\Controllers;
 
 use App\Calculator\CalculatorService;
 use App\Calculator\Selection;
+use App\Http\Support\ClientIp;
+use App\Http\Support\EstimateRateLimit;
 use App\Http\Support\RawCookies;
 use App\Http\Support\ServerFn;
 use App\Leads\Lead;
 use App\Leads\LeadSessions;
 use App\Reports\SalesReportStarter;
+use App\Security\Turnstile;
 use App\Submissions\Submissions;
 use App\Support\AppError;
 use Illuminate\Http\Request;
@@ -31,8 +34,24 @@ final class CalculatorController
      * background) internal PDF + sales email. Nothing is calculated, stored or
      * delivered until the lead validates.
      */
-    public function estimate(Request $request, CalculatorService $calculator, LeadSessions $leads, Submissions $submissions, SalesReportStarter $reports): Response
+    public function estimate(Request $request, CalculatorService $calculator, LeadSessions $leads, Submissions $submissions, SalesReportStarter $reports, EstimateRateLimit $limit, Turnstile $turnstile): Response
     {
+        $clientIp = ClientIp::resolveWithSource(
+            $request->server->get('REMOTE_ADDR'),
+            fn (string $name) => $request->headers->get($name),
+        )['ip'];
+        $retryAfter = $limit->attempt($clientIp);
+        if ($retryAfter !== null) {
+            $response = ServerFn::json(['message' => EstimateRateLimit::MESSAGE], 429);
+            $response->headers->set('Retry-After', (string) $retryAfter);
+
+            return $response;
+        }
+        [$human, $passCookie] = $turnstile->gate($request, 'calculator', $clientIp, false);
+        if (! $human) {
+            return ServerFn::json(['message' => Turnstile::MESSAGE], 403);
+        }
+
         $sessionId = null;
         $response = ServerFn::respond(function () use ($request, $calculator, $leads, $submissions, $reports, &$sessionId) {
             $raw = json_decode($request->getContent(), true);
@@ -91,6 +110,9 @@ final class CalculatorController
             $response->headers->setCookie(new Cookie(
                 LeadSessions::COOKIE_NAME, $sessionId, time() + LeadSessions::COOKIE_MAX_AGE, '/', null, true, true, true, Cookie::SAMESITE_LAX,
             ));
+        }
+        if ($passCookie !== null) {
+            $response->headers->setCookie($passCookie);
         }
 
         return $response;
