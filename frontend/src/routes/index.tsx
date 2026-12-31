@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import oneHealthLogoUrl from "@/assets/onehealth-logo.png";
 import { AiOrb } from "@/components/public/ai-orb";
 import { Arrow, DisplayHeading, PublicPage, Shell } from "@/components/public/ui";
+import { submitContactForm } from "@/lib/contact.functions";
 
 
 export const Route = createFileRoute("/")({
@@ -109,11 +110,34 @@ function GetInTouch() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [sent, setSent] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  function handleSubmit(e: React.FormEvent) {
+  async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!name.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) return;
-    setSent(true);
+    if (sending) return;
+    if (name.trim().length < 2) {
+      setError("Please enter your name.");
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setError("Please enter a valid email address.");
+      return;
+    }
+    setError(null);
+    setSending(true);
+    try {
+      const result = await submitContactForm({ data: { name: name.trim(), email: email.trim() } });
+      if (result.ok) {
+        setSent(true);
+      } else {
+        setError(Object.values(result.errors)[0] ?? "Please check your details and try again.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Something went wrong. Please try again.");
+    } finally {
+      setSending(false);
+    }
   }
 
   return (
@@ -160,20 +184,26 @@ function GetInTouch() {
             placeholder="Email"
             aria-label="Email"
             required
-            maxLength={255}
+            maxLength={254}
             style={{ clipPath: FIELD_CLIP }}
             className={fieldInput}
           />
           <button
             type="submit"
+            disabled={sending}
             style={{ clipPath: CLIP }}
             className="group inline-flex shrink-0 items-center justify-center gap-2 bg-white px-6 py-3 text-[0.8125rem] font-medium text-oh-blue-deep transition-colors duration-200 hover:bg-white/90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white motion-reduce:transition-none"
           >
-            Contact us
+            {sending ? "Sending…" : "Contact us"}
             <Arrow className="transition-transform duration-200 group-hover:-translate-y-0.5 group-hover:translate-x-0.5 motion-reduce:transition-none" />
           </button>
         </form>
       )}
+      {!sent && error ? (
+        <p role="alert" className="mx-auto mt-4 max-w-2xl text-[0.8125rem] text-white/80">
+          {error}
+        </p>
+      ) : null}
     </section>
   );
 }

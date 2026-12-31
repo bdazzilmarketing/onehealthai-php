@@ -174,6 +174,8 @@ SMTP_HOST=
 SMTP_PORT=587
 SMTP_USER=
 SMTP_PASSWORD=
+# Home page "Get in touch" form: who receives the requests (empty: the form shows "not available").
+CONTACT_FORM_RECIPIENT=
 CRON_SECRET=$(openssl rand -hex 32)
 OPENAI_API_KEY=
 AI_QUOTA_HASH_SECRET=$(secret)

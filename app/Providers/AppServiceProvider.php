@@ -12,6 +12,7 @@ use App\Ai\Reviewer;
 use App\Auth\AuthConfig;
 use App\Auth\AuthService;
 use App\Auth\Identity;
+use App\Contact\ContactRequests;
 use App\Database\Db;
 use App\Database\DbRoles;
 use App\Mail\TemplateEmails;
@@ -64,6 +65,7 @@ class AppServiceProvider extends ServiceProvider
         $this->app->singleton(SalesReports::class, fn ($app) => new SalesReports(
             $app->make(Db::class), $app->make(Audit::class), fn () => $app->make(FileStore::class), $app->make(TemplateMailer::class), $env,
         ));
+        $this->app->singleton(ContactRequests::class, fn ($app) => new ContactRequests($app->make(TemplateMailer::class), $env));
         $this->app->singleton(CronJobs::class, fn ($app) => new CronJobs($app->make(Db::class), $env));
         $this->app->singleton(MakeWebhook::class, fn () => new MakeWebhook($env));
         $this->app->singleton(AdminUsers::class, fn ($app) => new AdminUsers(

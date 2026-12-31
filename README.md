@@ -153,6 +153,7 @@ text. `tests/Unit/ReportParityTest.php` checks both against output recorded from
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_SECURE` | `smtp`: STARTTLS is required unless `SMTP_SECURE=true` (implicit TLS, port 465) |
 | `GRAPH_TENANT_ID`, `GRAPH_CLIENT_ID`, `GRAPH_CLIENT_SECRET`, `GRAPH_SENDER` | `graph`: Microsoft Graph with the Mail.Send application permission |
 | `EMAIL_ALLOWED_RECIPIENTS` | Staging: only these addresses or `@domain` entries can receive mail |
+| `CONTACT_FORM_RECIPIENT` | Who receives the home page "Get in touch" requests (Reply-To is the visitor; limited to 3 a minute and 10 an hour per caller). Unset: the form answers that it is not available |
 
 ## Scheduled jobs and health checks
 
