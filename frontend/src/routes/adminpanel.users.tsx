@@ -55,7 +55,7 @@ function UserManagement() {
   } | null>(null);
 
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<"admin" | "security_auditor">("admin");
+  const [role, setRole] = useState<"admin" | "security_auditor" | "sales">("admin");
 
   const usersQuery = useQuery({ queryKey: ["admin-users"], queryFn: () => fetchUsers() });
 
@@ -65,7 +65,11 @@ function UserManagement() {
     mutationFn: () => invite({ data: { email, sendInvite: true, role } }),
     onSuccess: () => {
       toast.success(
-        role === "security_auditor" ? "Security Auditor invited" : "Administrator invited",
+        role === "security_auditor"
+          ? "Security Auditor invited"
+          : role === "sales"
+            ? "Sales user invited"
+            : "Administrator invited",
       );
       setEmail("");
       invalidate();
@@ -124,7 +128,8 @@ function UserManagement() {
             <CardTitle className="text-base">Invite an administrator</CardTitle>
             <CardDescription>
               The invited user receives the selected role and sets their own password through the
-              invitation email. Security Auditors have read-only access.
+              invitation email. Security Auditors have read-only access. Sales users can only view
+              submissions and their reports.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap items-end gap-3">
@@ -143,10 +148,11 @@ function UserManagement() {
                 id="invite-role"
                 className="h-9 rounded-md border bg-background px-3 text-sm"
                 value={role}
-                onChange={(e) => setRole(e.target.value as "admin" | "security_auditor")}
+                onChange={(e) => setRole(e.target.value as "admin" | "security_auditor" | "sales")}
               >
                 <option value="admin">Admin</option>
                 <option value="security_auditor">Security Auditor (Read Only)</option>
+                <option value="sales">Sales (Submissions Only)</option>
               </select>
             </div>
             <Button
@@ -190,7 +196,9 @@ function UserManagement() {
                             ? "Admin"
                             : user.role === "security_auditor"
                               ? "Security Auditor (Read Only)"
-                              : "No role"}
+                              : user.role === "sales"
+                                ? "Sales (Submissions Only)"
+                                : "No role"}
                       </Badge>
                     </TableCell>
                     <TableCell>

@@ -25,8 +25,9 @@ use Symfony\Component\HttpFoundation\Response;
  * The Admin Portal endpoints (port of src/lib/admin.functions.ts). Each method
  * serves /api/fn/<method name> behind the staff guard, checks the caller's
  * role first and answers the same JSON as the original server function.
- * Changes are refused for the read-only security auditor role: anything that
- * writes asks for requireAdmin or requireSuperAdmin.
+ * Changes are refused for the read-only security auditor and Sales roles:
+ * anything that writes asks for requireAdmin or requireSuperAdmin. Sales may
+ * only call the submission reads (requireSubmissionViewer).
  */
 final class AdminController
 {
@@ -48,12 +49,15 @@ final class AdminController
             $isAdmin = Roles::isUserAdmin($staff->db, $staff->userId);
             $superAdmin = Roles::isSuperAdmin($staff->db, $staff->userId);
             $auditor = Roles::isSecurityAuditor($staff->db, $staff->userId);
+            $sales = ! $isAdmin && ! $auditor && Roles::isSales($staff->db, $staff->userId);
 
-            // `admin` grants portal access; `readOnly` marks a security auditor without write roles.
+            // `admin` grants portal access; `readOnly` marks a security auditor or Sales user
+            // without write roles; `sales` limits the portal to the submissions pages.
             return [
-                'admin' => $isAdmin || $auditor,
+                'admin' => $isAdmin || $auditor || $sales,
                 'superAdmin' => $superAdmin,
-                'readOnly' => ! $isAdmin && $auditor,
+                'readOnly' => ! $isAdmin && ($auditor || $sales),
+                'sales' => $sales,
                 'email' => $staff->email,
                 'profile' => $this->data->getCurrentUserProfile($staff->db, $staff->userId),
                 'mfa' => $staff->mfa,
@@ -85,7 +89,7 @@ final class AdminController
                 'email' => $input->email('email'),
                 'sendInvite' => $input->bool('sendInvite', true),
                 'temporaryPassword' => $input->optionalString('temporaryPassword', 12, 200),
-                'role' => $input->enum('role', ['admin', 'security_auditor'], 'admin'),
+                'role' => $input->enum('role', ['admin', 'security_auditor', 'sales'], 'admin'),
             ];
             Roles::requireSuperAdmin($staff->db, $staff->userId);
 
@@ -283,7 +287,7 @@ final class AdminController
     public function listCalculatorSubmissions(Request $request): Response
     {
         return self::answer($request, function (Staff $staff) {
-            Roles::requireAdminViewer($staff->db, $staff->userId);
+            Roles::requireSubmissionViewer($staff->db, $staff->userId);
 
             return $this->submissions->list();
         });
@@ -293,7 +297,7 @@ final class AdminController
     {
         return self::answer($request, function (Staff $staff, Input $input) {
             $id = $input->guid('id');
-            Roles::requireAdminViewer($staff->db, $staff->userId);
+            Roles::requireSubmissionViewer($staff->db, $staff->userId);
 
             return $this->submissions->detail($id);
         });
@@ -376,7 +380,7 @@ final class AdminController
     {
         return self::answer($request, function (Staff $staff, Input $input) {
             [$id, $download] = [$input->guid('id'), $input->bool('download', false)];
-            Roles::requireAdminViewer($staff->db, $staff->userId);
+            Roles::requireSubmissionViewer($staff->db, $staff->userId);
             $row = $this->submissions->detail($id);
             if (! $row || $row['report_status'] !== 'generated' || ! $row['report_storage_path']) {
                 throw new AppError('Report is not available');

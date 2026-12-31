@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { createFileRoute, Link, Outlet } from "@tanstack/react-router";
+import { createFileRoute, Link, Navigate, Outlet, useLocation } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
 import { useRef, useState } from "react";
 import { toast } from "sonner";
@@ -27,12 +27,18 @@ type NavTo =
   | "/adminpanel/audit"
   | "/adminpanel/users";
 
-const NAV: { to: NavTo; label: string; exact?: boolean; superAdminOnly?: boolean }[] = [
+const NAV: {
+  to: NavTo;
+  label: string;
+  exact?: boolean;
+  superAdminOnly?: boolean;
+  sales?: boolean;
+}[] = [
   { to: "/adminpanel", label: "Dashboard", exact: true },
   { to: "/adminpanel/data", label: "Data Management" },
   { to: "/adminpanel/published", label: "Published Data" },
   { to: "/adminpanel/history", label: "Dataset History" },
-  { to: "/adminpanel/submissions", label: "Submissions" },
+  { to: "/adminpanel/submissions", label: "Submissions", sales: true },
   { to: "/adminpanel/ai", label: "AI Configuration" },
   { to: "/adminpanel/settings", label: "Calculator Settings" },
   { to: "/adminpanel/notifications", label: "Sales Report Notifications" },
@@ -248,6 +254,7 @@ function AdminLogin() {
 
 function AdminShell({ onSignOut }: { onSignOut: () => void }) {
   const fetchSession = useServerFn(getSession);
+  const { pathname } = useLocation();
   const { data, isLoading } = useQuery({
     queryKey: ["admin-session"],
     queryFn: () => fetchSession(),
@@ -285,7 +292,14 @@ function AdminShell({ onSignOut }: { onSignOut: () => void }) {
     );
   }
 
-  const nav = NAV.filter((item) => !item.superAdminOnly || data.superAdmin || data.readOnly);
+  // The Sales team sees only the submissions pages; the server refuses everything else.
+  if (data.sales && !pathname.startsWith("/adminpanel/submissions")) {
+    return <Navigate to="/adminpanel/submissions" replace />;
+  }
+
+  const nav = data.sales
+    ? NAV.filter((item) => item.sales)
+    : NAV.filter((item) => !item.superAdminOnly || data.superAdmin || data.readOnly);
 
   return (
     <div className="min-h-screen bg-muted/20">
@@ -302,7 +316,7 @@ function AdminShell({ onSignOut }: { onSignOut: () => void }) {
             </span>
             {data.readOnly && (
               <span className="rounded-md border px-2 py-0.5 text-xs font-medium">
-                Security Auditor · Read Only
+                {data.sales ? "Sales · Read Only" : "Security Auditor · Read Only"}
               </span>
             )}
             <Button size="sm" variant="outline" onClick={signOut}>

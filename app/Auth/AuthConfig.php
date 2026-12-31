@@ -65,8 +65,8 @@ final class AuthConfig
                 $origins[] = self::origin($env[$name]);
             }
         }
-        // Roles that must use two-step sign-in. Default: Super Admin and Admin.
-        $roles = array_values(array_filter(array_map('trim', explode(',', $env['AUTH_MFA_REQUIRED_ROLES'] ?? 'super_admin,admin'))));
+        // Roles that must use two-step sign-in. Default: Super Admin, Admin and Sales (Sales sees customer contact details).
+        $roles = array_values(array_filter(array_map('trim', explode(',', $env['AUTH_MFA_REQUIRED_ROLES'] ?? 'super_admin,admin,sales'))));
 
         return new self($secret, self::origin($base), array_values(array_unique($origins)), $roles, strtolower(($env['AUTH_PASSWORD_ALGORITHM'] ?? '') ?: 'argon2id'));
     }
