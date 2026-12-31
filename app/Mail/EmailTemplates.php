@@ -6,13 +6,14 @@ use App\Support\Js;
 use RuntimeException;
 
 /**
- * The application's two email templates (port of src/lib/email-templates):
- * the administrator account link and the sales report notification. The HTML
- * and plain-text bodies are the same documents the original rendered.
+ * The application's email templates (port of src/lib/email-templates): the
+ * administrator account link and the sales report notification, whose HTML and
+ * plain-text bodies are the same documents the original rendered, and the
+ * contact request from the home page form.
  */
 final class EmailTemplates
 {
-    public const NAMES = ['admin-account-link', 'sales-report-notification'];
+    public const NAMES = ['admin-account-link', 'sales-report-notification', 'contact-request'];
 
     private const NAVY = '#0b1f4d';
 
@@ -39,6 +40,10 @@ final class EmailTemplates
 
     private const SALES_BODY = 'The full internal laboratory configuration and calculation report is available securely in the One Health Admin portal.';
 
+    private const CONTACT_INTRO = 'Someone asked to be contacted through the "Get in touch" form on the One Health AI Lab Calculator home page.';
+
+    private const CONTACT_FOOTER = 'Internal One Health notification. Reply to this email to answer the visitor directly. The details were typed by a website visitor and are not verified.';
+
     private const SALES_FOOTER = 'Internal One Health sales notification. Sign-in with an authorised administrator account is required to open the report. Do not forward to the client.';
 
     /**
@@ -50,6 +55,7 @@ final class EmailTemplates
         return match ($name) {
             'admin-account-link' => self::accountLink($data),
             'sales-report-notification' => self::salesReport($data),
+            'contact-request' => self::contactRequest($data),
             default => throw new RuntimeException("Template '{$name}' not found. Available: ".implode(', ', self::NAMES)),
         };
     }
@@ -177,6 +183,33 @@ final class EmailTemplates
             'subject' => 'New Lab Calculator Submission — '.Js::string($data['referenceId'] ?? null).' — '.Js::string($data['company'] ?? null),
             'html' => $html,
             'text' => self::text('New calculator submission', $text, 'View Internal Report', $adminUrl, [], self::SALES_FOOTER),
+        ];
+    }
+
+    private static function contactRequest(array $data): array
+    {
+        $rows = [
+            'Name' => self::value($data, 'name'),
+            'Email' => self::value($data, 'email'),
+            'Received' => self::value($data, 'receivedAt'),
+        ];
+
+        $html = self::open("Contact request from {$rows['Name']}")
+            .self::heading('New contact request')
+            .'<p style="font-size:14px;line-height:24px;color:#374151;margin:0 0 20px">'.self::escape(self::CONTACT_INTRO).'</p>'
+            .'<table align="center" width="100%" border="0" cellPadding="0" cellSpacing="0" role="presentation" style="border-left:3px solid '.self::NAVY.';padding-left:16px"><tbody><tr><td>';
+        $text = [self::CONTACT_INTRO];
+        foreach ($rows as $label => $value) {
+            $html .= '<p style="font-size:14px;line-height:24px;margin:0 0 10px;color:#1c2130">'
+                .'<span style="display:block;font-size:11px;color:#6b7280;text-transform:uppercase;letter-spacing:0.06em">'.$label.'</span>'.self::escape($value).'</p>';
+            $text[] = "{$label}: {$value}";
+        }
+        $html .= '</td></tr></tbody></table>'.self::close(self::escape(self::CONTACT_FOOTER));
+
+        return [
+            'subject' => 'One Health AI Lab Calculator — contact request from '.$rows['Name'],
+            'html' => $html,
+            'text' => implode("\n\n", [self::BRAND."\n\n\nNEW CONTACT REQUEST", ...$text, '----------------------------------------', self::CONTACT_FOOTER]),
         ];
     }
 }

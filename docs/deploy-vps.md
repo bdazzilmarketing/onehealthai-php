@@ -46,7 +46,9 @@ record at the server first and pass it to `app`.
 Secrets are generated on the server and stored only in
 `/srv/onehealth/app/.env` (the application user) and `/root/onehealth-db.cnf`
 (the migration login). Nobody needs to see them. Fill in the email and OpenAI
-settings in `.env` afterwards, then run
+settings in `.env` afterwards, and `CONTACT_FORM_RECIPIENT` (the address that
+receives the home page "Get in touch" requests; add the line if an older
+`.env` lacks it), then run
 `sudo -u onehealth php8.3 /srv/onehealth/app/artisan config:cache`.
 
 First account:

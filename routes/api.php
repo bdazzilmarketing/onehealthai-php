@@ -4,6 +4,7 @@ use App\Http\Controllers\AdminController;
 use App\Http\Controllers\AiController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\CalculatorController;
+use App\Http\Controllers\ContactController;
 use App\Http\Controllers\SystemController;
 use Illuminate\Support\Facades\Route;
 
@@ -16,6 +17,8 @@ Route::middleware('same-origin')->group(function () {
     // Public calculator. Each /api/fn/<name> replaces the server function of that name.
     Route::get('/fn/getCalculatorCatalog', [CalculatorController::class, 'catalog']);
     Route::post('/fn/calculateEstimate', [CalculatorController::class, 'estimate']);
+    // Home page "Get in touch" form: emailed to CONTACT_FORM_RECIPIENT, nothing stored.
+    Route::post('/fn/submitContactForm', [ContactController::class, 'submit']);
 
     // AI assistant. The visitor is identified by a signed cookie; limits are enforced in the database.
     Route::get('/fn/getAiAvailability', [AiController::class, 'getAiAvailability']);

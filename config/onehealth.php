@@ -17,7 +17,7 @@ $names = [
     // AI provider, scheduled jobs and the optional Make.com delivery
     'OPENAI_API_KEY', 'CRON_SECRET', 'MAKE_WEBHOOK_URL', 'MAKE_WEBHOOK_SECRET',
     // Outgoing email
-    'EMAIL_DRIVER', 'EMAIL_FROM', 'EMAIL_ALLOWED_RECIPIENTS',
+    'EMAIL_DRIVER', 'EMAIL_FROM', 'EMAIL_ALLOWED_RECIPIENTS', 'CONTACT_FORM_RECIPIENT',
     'SMTP_HOST', 'SMTP_PORT', 'SMTP_USER', 'SMTP_PASSWORD', 'SMTP_SECURE',
     'GRAPH_TENANT_ID', 'GRAPH_CLIENT_ID', 'GRAPH_CLIENT_SECRET', 'GRAPH_SENDER',
     // AI assistant: usage-limit hashing and optional content-free QA diagnostics
